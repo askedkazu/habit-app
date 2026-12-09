@@ -136,3 +136,15 @@ test("おすすめの学校：お願いの文と、AIの答えの読み取り", 
   assert.equal(r[1].hensachi, 52);
   assert.throws(() => H.parseSchoolSuggestions("見つかりませんでした"));
 });
+
+test("おすすめの学校：くずれた答えもゆるく読む", () => {
+  const text = 'はい。[1]\n{"schools":[' +
+    '{"name":"E高校","band":"チャレンジ校","hensachi":"64〜66","source":"サイトZ"[2]},' + // 日本語の band・幅・引用の印
+    '{"name":"F高校","hensachi":58},' + // band なし → h=58 との差で実力相応
+    '{"name":"G高校","band":"安全校","hensachi":50,},' + // 最後のカンマ
+    ']}';
+  const r = H.parseSchoolSuggestions(text, 58);
+  assert.deepEqual(r.map((x) => [x.name, x.band, x.hensachi]), [["E高校", "challenge", 65], ["F高校", "match", 58], ["G高校", "safe", 50]]);
+  // 本当に0校なら空（例外にしない）
+  assert.deepEqual(H.parseSchoolSuggestions('{"schools":[]}', 58), []);
+});

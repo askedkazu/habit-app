@@ -226,29 +226,61 @@
     ].join("\n");
   }
 
-  /** AIの答えを読み取り、形をそろえる。読めなければ例外 */
-  function parseSchoolSuggestions(text) {
-    const t = String(text || "");
+  /** AIの答えを読み取り、形をそろえる。読めなければ例外。
+   *  検索を使うと形がくずれやすいので、ゆるく読む（```・[1] などの印・最後のカンマ・
+   *  「チャレンジ校」などの日本語・「60〜62」のような幅）。band がなければ偏差値 h との差で決める */
+  function parseSchoolSuggestions(text, h) {
+    const t = String(text || "").replace(/```(?:json)?/gi, "").replace(/\[\d+(?:\s*,\s*\d+)*\]/g, "");
+    const tryParse = (str) => {
+      for (const v of [str, str.replace(/,(\s*[}\]])/g, "$1")]) {
+        try { return JSON.parse(v); } catch (e) { /* 次へ */ }
+      }
+      return null;
+    };
+    let list = null;
     const a = t.indexOf("{");
     const b = t.lastIndexOf("}");
-    if (a < 0 || b <= a) throw new Error("AIの答えを読み取れませんでした");
-    let obj;
-    try { obj = JSON.parse(t.slice(a, b + 1)); } catch (e) { throw new Error("AIの答えを読み取れませんでした"); }
-    const str = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+    if (a >= 0 && b > a) {
+      const obj = tryParse(t.slice(a, b + 1));
+      if (obj) list = Array.isArray(obj) ? obj : Array.isArray(obj.schools) ? obj.schools : null;
+    }
+    if (!list) {
+      // 全体が読めなければ、学校1つずつの {…} を拾う
+      list = (t.match(/\{[^{}]*"name"[^{}]*\}/g) || []).map(tryParse).filter(Boolean);
+    }
+    if (!list.length && !/"schools"\s*:\s*\[\s*\]/.test(t)) throw new Error("AIの答えを読み取れませんでした");
+    const str = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : typeof v === "number" ? String(v) : "");
+    const toNum = (v) => {
+      if (typeof v === "number") return v;
+      const ns = String(v || "").match(/\d+(?:\.\d+)?/g);
+      if (!ns) return NaN;
+      const xs = ns.slice(0, 2).map(Number);
+      return xs.reduce((p, q) => p + q, 0) / xs.length; // 「60〜62」なら真ん中
+    };
+    const toBand = (v, hv) => {
+      const k = String(v || "");
+      if (/challenge|チャレンジ|挑戦/i.test(k)) return "challenge";
+      if (/match|相応|実力|適正/i.test(k)) return "match";
+      if (/safe|安全|すべり/i.test(k)) return "safe";
+      if (typeof h === "number" && isFinite(hv)) return hv - h >= 2.5 ? "challenge" : hv - h <= -2.5 ? "safe" : "match";
+      return null;
+    };
     const seen = new Set();
-    const schools = (Array.isArray(obj && obj.schools) ? obj.schools : [])
-      .map((x) => ({
-        name: str(x && x.name, 60),
-        band: x && BANDS[x.band] ? x.band : null,
-        hensachi: Number(x && x.hensachi),
-        area: str(x && x.area, 40),
-        type: str(x && x.type, 20),
-        note: str(x && x.note, 60),
-        source: str(x && x.source, 60),
-      }))
+    return list
+      .map((x) => {
+        const hv = toNum(x && (x.hensachi ?? x["偏差値"]));
+        return {
+          name: str(x && (x.name ?? x["学校名"]), 60),
+          band: toBand(x && x.band, hv),
+          hensachi: Math.round(hv * 10) / 10,
+          area: str(x && x.area, 40),
+          type: str(x && x.type, 20),
+          note: str(x && x.note, 60),
+          source: str(x && x.source, 60),
+        };
+      })
       .filter((x) => x.name && x.band && isFinite(x.hensachi) && x.hensachi >= 25 && x.hensachi <= 80)
       .filter((x) => (seen.has(x.name) ? false : seen.add(x.name)));
-    return schools;
   }
 
   const api = { BANDS, buildSchoolPrompt, parseSchoolSuggestions, estimateSchoolH, normCdf, normInv, defaultSd, rangeFactor, schoolHensachi, toNational, neededFor, judge, summarize, findTotalRow, SCHOOL_TYPES };

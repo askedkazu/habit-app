@@ -297,6 +297,7 @@
         </div>
         <p id="sAvail" class="tiny" style="margin:0 0 .4rem" hidden></p>
         <p id="sMsg" class="msg" role="alert"></p>
+        <p id="sDetail" class="tiny" style="margin:.2rem 0 0;overflow-wrap:anywhere"></p>
         <button id="sBtn" class="btn" type="button" style="margin-top:.4rem">AIでさがす</button>
         <div id="sResults"></div>
       </div>
@@ -1217,45 +1218,62 @@ async function searchSchools() {
   const why = suggestAvailable();
   if (why) { suggestMsg(why); return; }
   suggestMsg("");
+  $("sDetail").textContent = "";
   const btn = $("sBtn");
   btn.disabled = true;
   btn.textContent = "調べています…（30秒〜1分ほど）";
   $("sResults").replaceChildren();
+  const failures = [];
   try {
     const aiMod = await import(`${FIREBASE_SDK}/firebase-ai.js`);
     if (!fb.ai) fb.ai = aiMod.getAI(fb.app, { backend: new aiMod.GoogleAIBackend() });
     const prompt = H.buildSchoolPrompt({ stage: stage(), region, hensachi: hv, memo });
-    const failures = [];
+    const tryModel = async (a) => {
+      const model = aiMod.getGenerativeModel(fb.ai, {
+        model: a.model,
+        tools: [{ googleSearch: {} }], // Google検索で調べてから答える
+        ...(a.thinkingLow && aiMod.ThinkingLevel ? { generationConfig: { thinkingConfig: { thinkingLevel: aiMod.ThinkingLevel.LOW } } } : {}),
+      });
+      const res = await model.generateContent(prompt, { timeout: 90000 });
+      const schools = H.parseSchoolSuggestions(res.response.text(), hv);
+      if (!schools.length) throw new Error("条件に合う学校が見つかりませんでした");
+      const c = res.response.candidates && res.response.candidates[0];
+      return { schools, meta: (c && c.groundingMetadata) || null };
+    };
+    const busy = () => /429|quota|RESOURCE_EXHAUSTED|overloaded|503/i.test(failures.join(" "));
     let found = null;
-    for (const a of SUGGEST_MODELS) {
+    // 1つめのモデル → 予備のモデル → どちらも混んでいたら20秒待って、もう1回だけ
+    const plan = [...SUGGEST_MODELS, { ...SUGGEST_MODELS[0], wait: 20 }];
+    for (const a of plan) {
+      if (a.wait) {
+        if (!busy()) break;
+        btn.textContent = `混んでいるので、${a.wait}秒待ってもう一度調べます…`;
+        await new Promise((r) => setTimeout(r, a.wait * 1000));
+        btn.textContent = "もう一度調べています…";
+      }
       try {
-        const model = aiMod.getGenerativeModel(fb.ai, {
-          model: a.model,
-          tools: [{ googleSearch: {} }], // Google検索で調べてから答える
-          ...(a.thinkingLow && aiMod.ThinkingLevel ? { generationConfig: { thinkingConfig: { thinkingLevel: aiMod.ThinkingLevel.LOW } } } : {}),
-        });
-        const res = await model.generateContent(prompt, { timeout: 90000 });
-        const schools = H.parseSchoolSuggestions(res.response.text());
-        if (!schools.length) throw new Error("条件に合う学校が見つかりませんでした");
-        found = { schools, meta: (res.response.candidates && res.response.candidates[0] && res.response.candidates[0].groundingMetadata) || null };
+        found = await tryModel(a);
         break;
       } catch (e) {
         console.error(e);
         const m = String((e && e.message) || e);
         if (/App Check/i.test(m)) { failures.splice(0, failures.length, "アプリの確認（App Check）に失敗しました。ページを再読み込みしてください。"); break; }
-        failures.push(/abort|timeout|timed out/i.test(m) ? "時間切れ" : m);
+        failures.push(`${a.model}: ${/abort|timeout|timed out/i.test(m) ? "時間切れ" : m}`);
       }
     }
     if (!found) {
       const d = failures.join(" / ");
-      throw new Error(/429|quota|RESOURCE_EXHAUSTED/i.test(d)
-        ? "AIが混み合っているか、無料で使える回数の上限です。少し時間をおいて、もう一度試してください。"
+      throw new Error(/search|grounding/i.test(d) && busy()
+        ? "Google検索を使う回数の上限です（無料の範囲では使えないか、今日の分を使い切りました）。"
+        : busy() ? "AIが混み合っているか、無料で使える回数の上限です。少し時間をおいて、もう一度試してください。"
         : /見つかりません/.test(d) ? "条件に合う学校が見つかりませんでした。地域を広げるか、希望を減らしてみてね。"
-        : `うまく調べられませんでした。少し時間をおいて、もう一度試してください。（${d}）`);
+        : "うまく調べられませんでした。少し時間をおいて、もう一度試してください。");
     }
     renderSuggestions(found, hv);
   } catch (e) {
     suggestMsg(String((e && e.message) || e));
+    // くわしい理由（どのモデルが何と言ったか）。直すときの手がかりになる
+    if (failures.length) $("sDetail").textContent = "くわしく：" + failures.join(" / ").slice(0, 600);
   } finally {
     btn.textContent = "AIでさがす";
     updateSuggestAvail();
