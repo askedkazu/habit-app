@@ -234,6 +234,8 @@
         <label class="field school-only"><span>人数（平均点を出した人数）</span>
           <input id="fCount" type="number" inputmode="numeric" placeholder="学年の人数" />
         </label>
+        <div class="warn moshi-only" hidden><div><b>成績表の「全体（全国）」の偏差値を入れてね。校内の偏差値ではありません。</b>
+          県の模試（北辰テスト・Vもぎ など）なら、「県全体」の偏差値を入れます。</div></div>
         <div id="fRows"></div>
         <button id="addRow" class="btn ghost" type="button">＋ 教科を追加</button>
         <datalist id="subjects"></datalist>
@@ -757,6 +759,7 @@ function setKind(kind) {
   formKind = kind;
   document.querySelectorAll("#kindSeg button").forEach((b) => b.classList.toggle("on", b.dataset.kind === kind));
   document.querySelectorAll(".school-only").forEach((el) => (el.hidden = kind !== "school"));
+  document.querySelectorAll(".moshi-only").forEach((el) => (el.hidden = kind !== "moshi"));
 }
 document.querySelectorAll("#kindSeg button").forEach((b) => b.addEventListener("click", () => {
   if (b.dataset.kind === formKind) return;
@@ -777,7 +780,7 @@ function addRow(row = {}) {
     h("button", { type: "button", class: "x-btn", "aria-label": "この教科を消す", text: "✕", onclick: () => { box.remove(); } })));
 
   if (formKind === "moshi") {
-    box.append(numInput("hensachi", "偏差値", row.hensachi, "例：58.5"));
+    box.append(numInput("hensachi", "偏差値（全体・全国）", row.hensachi, "例：58.5"));
   } else {
     const isTotal = /合計|総合|教科/.test(row.name || "");
     box.append(h("div", { class: "grid3" },
