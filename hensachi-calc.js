@@ -194,7 +194,64 @@
     return { value: pairs.reduce((a, b) => a + b.value, 0) / pairs.length, pairs };
   }
 
-  const api = { estimateSchoolH, normCdf, normInv, defaultSd, rangeFactor, schoolHensachi, toNational, neededFor, judge, summarize, findTotalRow, SCHOOL_TYPES };
+  /* ---------- おすすめの学校（AI＋Google検索） ---------- */
+  const BANDS = {
+    challenge: { label: "チャレンジ校", from: 3, to: 7 },
+    match: { label: "実力相応校", from: -2, to: 2 },
+    safe: { label: "安全校", from: -7, to: -3 },
+  };
+
+  /** AIに渡すお願いの文。stage: "chu"（高校をさがす）| "kou"（大学をさがす） */
+  function buildSchoolPrompt({ stage, region, hensachi, memo }) {
+    const kou = stage === "kou";
+    const h = Math.round(hensachi * 10) / 10;
+    const range = (b) => `${Math.round(h + b.from)}〜${Math.round(h + b.to)}`;
+    return [
+      `あなたは日本の${kou ? "大学受験" : "高校受験"}の進路情報にくわしいアシスタントです。`,
+      `Google検索で調べて、次の条件に合う${kou ? "大学・学部" : "高校"}を探してください。`,
+      "",
+      `地域: ${region}`,
+      `生徒のいまの偏差値（目安）: ${h}`,
+      `そのほかの希望: ${memo || "特になし"}`,
+      "",
+      `偏差値が ${range(BANDS.challenge)} の「チャレンジ校」、${range(BANDS.match)} の「実力相応校」、${range(BANDS.safe)} の「安全校」を、それぞれ2〜4校えらんでください。`,
+      "ルール:",
+      "- 偏差値は、検索で見つかったページに書いてある数字だけを使う。見つからない学校は入れない。数字を作らない。",
+      "- その数字が書いてあったサイトの名前を source に書く。",
+      kou ? "- 大学は学部（できれば学科）まで書く。どの模試の基準（河合塾・駿台・ベネッセなど）か分かれば source に書く。" : "- 同じ高校で学科やコースによって偏差値がちがうときは、学科・コースまで書く。",
+      "- 地域の外の学校は入れない。",
+      "",
+      "答えは次の形のJSONだけにしてください（前後に文章や ``` を書かない）:",
+      '{"schools":[{"name":"学校名（学部・学科）","band":"challenge または match または safe","hensachi":数値,"area":"市区町村など","type":"公立・私立・国立など","note":"20字くらいの特徴","source":"サイト名"}]}',
+    ].join("\n");
+  }
+
+  /** AIの答えを読み取り、形をそろえる。読めなければ例外 */
+  function parseSchoolSuggestions(text) {
+    const t = String(text || "");
+    const a = t.indexOf("{");
+    const b = t.lastIndexOf("}");
+    if (a < 0 || b <= a) throw new Error("AIの答えを読み取れませんでした");
+    let obj;
+    try { obj = JSON.parse(t.slice(a, b + 1)); } catch (e) { throw new Error("AIの答えを読み取れませんでした"); }
+    const str = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+    const seen = new Set();
+    const schools = (Array.isArray(obj && obj.schools) ? obj.schools : [])
+      .map((x) => ({
+        name: str(x && x.name, 60),
+        band: x && BANDS[x.band] ? x.band : null,
+        hensachi: Number(x && x.hensachi),
+        area: str(x && x.area, 40),
+        type: str(x && x.type, 20),
+        note: str(x && x.note, 60),
+        source: str(x && x.source, 60),
+      }))
+      .filter((x) => x.name && x.band && isFinite(x.hensachi) && x.hensachi >= 25 && x.hensachi <= 80)
+      .filter((x) => (seen.has(x.name) ? false : seen.add(x.name)));
+    return schools;
+  }
+
+  const api = { BANDS, buildSchoolPrompt, parseSchoolSuggestions, estimateSchoolH, normCdf, normInv, defaultSd, rangeFactor, schoolHensachi, toNational, neededFor, judge, summarize, findTotalRow, SCHOOL_TYPES };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Hensachi = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -100,6 +100,9 @@
     .preview b { font-size: 1rem; }
 
     .badge { display: inline-block; font-size: .7rem; padding: .05rem .45rem; border-radius: 99px; background: #eef1f4; color: #475569; vertical-align: middle; }
+    .sugg-band { font-size: .88rem; margin: .9rem 0 .35rem; }
+    .sugg { border: 1px solid var(--line); border-radius: .7rem; padding: .55rem .7rem; margin-bottom: .45rem; }
+    .btn:disabled { opacity: .55; cursor: default; }
     .badge.prov { background: #fff3d6; color: #7a4b00; font-weight: 700; }
     .check { display: flex; gap: .5rem; align-items: flex-start; font-size: .85rem; margin: .1rem 0 .6rem; cursor: pointer; }
     .check input { width: 1.15rem; height: 1.15rem; margin: .2rem 0 0; flex: none; accent-color: var(--primary); }
@@ -277,6 +280,25 @@
     <section id="tab-goals" class="tab">
       <div id="nowCard" class="card"></div>
       <div class="card">
+        <h2>🔍 おすすめの学校をさがす</h2>
+        <p class="sub" style="margin:0 0 .6rem">地域と偏差値から、AIがGoogle検索で「チャレンジ校・実力相応校・安全校」を調べます。</p>
+        <label class="field"><span>地域</span>
+          <input id="sRegion" type="text" placeholder="例：神奈川県 横浜市" />
+        </label>
+        <div class="grid2">
+          <label class="field"><span>偏差値（いまの値が入ります）</span>
+            <input id="sH" type="number" inputmode="decimal" step="0.1" placeholder="例：58" />
+          </label>
+          <label class="field"><span>そのほかの希望（なくてOK）</span>
+            <input id="sMemo" type="text" placeholder="例：公立、共学" />
+          </label>
+        </div>
+        <p id="sAvail" class="tiny" style="margin:0 0 .4rem" hidden></p>
+        <p id="sMsg" class="msg" role="alert"></p>
+        <button id="sBtn" class="btn" type="button" style="margin-top:.4rem">AIでさがす</button>
+        <div id="sResults"></div>
+      </div>
+      <div class="card">
         <h2>🎯 志望校を追加</h2>
         <label class="field"><span>学校の名前</span>
           <input id="gName" type="text" placeholder="〇〇高校" />
@@ -358,16 +380,20 @@ function dropItem(kind, id) {
   if (backend) cloudWrite(() => backend.drop(kind, id));
 }
 let profileTimer = null;
+let profilePending = false; // まだアカウントに送っていない「わたしの学校」の変更がある
 function putProfile() {
   saveLocal();
   clearTimeout(profileTimer);
-  if (backend) profileTimer = setTimeout(() => cloudWrite(() => backend.profile()), 600);
+  if (!backend) return;
+  profilePending = true;
+  profileTimer = setTimeout(() => { profilePending = false; cloudWrite(() => backend.profile()); }, 600);
 }
 // アカウントから届いた記録を画面に入れる
 function applyRemote(records, goals, profile) {
   state.records = records.filter((r) => r && r.id && Array.isArray(r.rows));
   state.goals = goals.filter((g) => g && g.id && typeof g.h === "number");
-  if (profile) { state.profile = { ...profile }; fillProfile(); }
+  // 送る前の変更があれば、それを優先する（届いた古い内容で上書きしない）
+  if (profile && !profilePending) { state.profile = { ...profile }; fillProfile(); }
   saveLocal();
   renderAll();
 }
@@ -452,6 +478,7 @@ function setAccount(user, note) {
   $("guestWarn").hidden = !guest;
   $("logoutBtn").hidden = !user;
   $("accountNote").hidden = guest;
+  updateSuggestAvail();
 }
 // ログインせずに記録を入れたとき、表示を「ゲスト」に切りかえる
 function refreshAccount() {
@@ -477,7 +504,7 @@ async function connectFirebase() {
       const Provider = ac.provider === "recaptcha-enterprise" ? m.ReCaptchaEnterpriseProvider : m.ReCaptchaV3Provider;
       m.initializeAppCheck(app, { provider: new Provider(ac.siteKey), isTokenAutoRefreshEnabled: true });
     }
-    fb = { authMod, fsMod, auth: authMod.getAuth(app), db: fsMod.getFirestore(app), unsub: null };
+    fb = { app, authMod, fsMod, auth: authMod.getAuth(app), db: fsMod.getFirestore(app), unsub: null };
     // ちょいステップでログインしていれば、ここでもそのままログイン状態になる（同じサイト・同じプロジェクト）
     authMod.onAuthStateChanged(fb.auth, (user) => {
       if (fb.unsub) { fb.unsub(); fb.unsub = null; }
@@ -657,6 +684,7 @@ function applyStage() {
   $("kouGoalWarn").hidden = stage() !== "kou";
   $("graphTitle").textContent = st.graphTitle;
   for (const o of $("pSchoolType").options) o.textContent = st.types[o.value];
+  updateSuggestAvail();
 }
 document.querySelectorAll("#stageSeg button").forEach((b) => b.addEventListener("click", () => {
   if (b.dataset.stage === stage()) return;
@@ -701,6 +729,7 @@ function fillProfile() {
   if (document.activeElement !== $("pSchoolH")) $("pSchoolH").value = state.profile.schoolH ?? 50;
   if (document.activeElement !== $("pSchoolType")) $("pSchoolType").value = state.profile.schoolType || "none";
   if (document.activeElement !== $("pCount")) $("pCount").value = state.profile.count ?? "";
+  if (document.activeElement !== $("sRegion")) $("sRegion").value = state.profile.region || "";
   renderAutoInfo();
 }
 fillProfile();
@@ -1095,6 +1124,9 @@ $("addGoal").addEventListener("click", () => {
 function renderGoals() {
   const pts = points();
   const now = pts.length ? pts[pts.length - 1] : null;
+  // おすすめの学校さがしの偏差値は、自分で書きかえていなければ「いまの偏差値」
+  if (!$("sH").dataset.touched) $("sH").value = now ? f1(now.sum.national) : "";
+  updateSuggestAvail();
   // 「あと何点」に使う、いちばん新しい定期テスト（合計の行があるか1教科だけのもの）
   const usable = (p) => p.sum.estimated && p.sum.pointRow && p.sum.pointRow.res.sd > 0;
   const lastSchool = [...pts].reverse().find((p) => usable(p) && !p.rec.provisional) || [...pts].reverse().find(usable);
@@ -1149,6 +1181,130 @@ function renderGoals() {
     card.append(item);
   }
   list.append(card);
+}
+
+/* ---------- おすすめの学校（AI＋Google検索。ちょいステップと同じ Firebase の AI を使う） ---------- */
+const SUGGEST_MODELS = [
+  { model: "gemini-3.5-flash-lite" }, // 軽くて速いモデル
+  { model: "gemini-3.8-flash", thinkingLow: true }, // だめなときの予備
+];
+function suggestMsg(t) { $("sMsg").textContent = t || ""; }
+function suggestAvailable() {
+  if (window.claude && typeof window.claude.use === "function") return "おすすめの学校さがしは、公開ページ（GitHub Pages）でGoogleログインすると使えます。";
+  if (!fb) return "おすすめの学校さがしは、公開ページ（GitHub Pages）でGoogleログインすると使えます。";
+  if (!fb.auth.currentUser) return "Googleでログインすると使えます（AIを使うため、ゲストでは使えません）。";
+  return "";
+}
+function updateSuggestAvail() {
+  const why = suggestAvailable();
+  $("sBtn").disabled = !!why;
+  $("sAvail").textContent = why;
+  $("sAvail").hidden = !why;
+  $("sRegion").placeholder = stage() === "kou" ? "例：関東、東京都、大阪府 など" : "例：神奈川県 横浜市";
+}
+$("sRegion").value = state.profile.region || "";
+$("sRegion").addEventListener("change", () => { state.profile.region = $("sRegion").value.trim(); putProfile(); });
+$("sH").addEventListener("input", () => { $("sH").dataset.touched = "1"; });
+
+async function searchSchools() {
+  const region = $("sRegion").value.trim();
+  const hv = num($("sH").value);
+  const memo = $("sMemo").value.trim();
+  if (!region || hv === null) { suggestMsg("地域と偏差値を入れてください"); return; }
+  const why = suggestAvailable();
+  if (why) { suggestMsg(why); return; }
+  suggestMsg("");
+  const btn = $("sBtn");
+  btn.disabled = true;
+  btn.textContent = "調べています…（30秒〜1分ほど）";
+  $("sResults").replaceChildren();
+  try {
+    const aiMod = await import(`${FIREBASE_SDK}/firebase-ai.js`);
+    if (!fb.ai) fb.ai = aiMod.getAI(fb.app, { backend: new aiMod.GoogleAIBackend() });
+    const prompt = H.buildSchoolPrompt({ stage: stage(), region, hensachi: hv, memo });
+    const failures = [];
+    let found = null;
+    for (const a of SUGGEST_MODELS) {
+      try {
+        const model = aiMod.getGenerativeModel(fb.ai, {
+          model: a.model,
+          tools: [{ googleSearch: {} }], // Google検索で調べてから答える
+          ...(a.thinkingLow && aiMod.ThinkingLevel ? { generationConfig: { thinkingConfig: { thinkingLevel: aiMod.ThinkingLevel.LOW } } } : {}),
+        });
+        const res = await model.generateContent(prompt, { timeout: 90000 });
+        const schools = H.parseSchoolSuggestions(res.response.text());
+        if (!schools.length) throw new Error("条件に合う学校が見つかりませんでした");
+        found = { schools, meta: (res.response.candidates && res.response.candidates[0] && res.response.candidates[0].groundingMetadata) || null };
+        break;
+      } catch (e) {
+        console.error(e);
+        const m = String((e && e.message) || e);
+        if (/App Check/i.test(m)) { failures.splice(0, failures.length, "アプリの確認（App Check）に失敗しました。ページを再読み込みしてください。"); break; }
+        failures.push(/abort|timeout|timed out/i.test(m) ? "時間切れ" : m);
+      }
+    }
+    if (!found) {
+      const d = failures.join(" / ");
+      throw new Error(/429|quota|RESOURCE_EXHAUSTED/i.test(d)
+        ? "AIが混み合っているか、無料で使える回数の上限です。少し時間をおいて、もう一度試してください。"
+        : /見つかりません/.test(d) ? "条件に合う学校が見つかりませんでした。地域を広げるか、希望を減らしてみてね。"
+        : `うまく調べられませんでした。少し時間をおいて、もう一度試してください。（${d}）`);
+    }
+    renderSuggestions(found, hv);
+  } catch (e) {
+    suggestMsg(String((e && e.message) || e));
+  } finally {
+    btn.textContent = "AIでさがす";
+    updateSuggestAvail();
+  }
+}
+$("sBtn").addEventListener("click", searchSchools);
+
+function renderSuggestions({ schools, meta }, hv) {
+  const box = $("sResults");
+  box.replaceChildren(h("div", { class: "warn" }, h("div", {},
+    h("b", { text: "AIがインターネットで調べた目安です。まちがっていることもあります。" }),
+    "偏差値はサイトや模試によってちがいます。受験を決める前に、必ず学校の公式サイトや、塾・学校の資料で確かめてね。")));
+  for (const [key, band] of Object.entries(H.BANDS)) {
+    const list = schools.filter((x) => x.band === key).sort((a, b) => b.hensachi - a.hensachi);
+    if (!list.length) continue;
+    box.append(h("h3", { class: "sugg-band", text: `${band.label}（偏差値 ${Math.round(hv + band.from)}〜${Math.round(hv + band.to)}）` }));
+    for (const x of list) {
+      const added = state.goals.some((g) => g.name === x.name);
+      const addBtn = h("button", { type: "button", class: "link-btn", text: added ? "追加ずみ" : "＋ 志望校に追加" });
+      addBtn.disabled = added;
+      addBtn.addEventListener("click", () => {
+        const goal = { id: String(Date.now()), name: x.name, h: x.hensachi, memo: `AIで調べた目安（${x.source || "出どころ不明"}）・要確認` };
+        state.goals.push(goal);
+        putItem("goals", goal);
+        addBtn.textContent = "追加しました";
+        addBtn.disabled = true;
+        renderGoals();
+      });
+      box.append(h("div", { class: "sugg" },
+        h("div", { class: "goal-top" }, h("span", { class: "goal-name", text: x.name }), h("span", { class: "sub", text: `偏差値 ${f1(x.hensachi)}` })),
+        h("div", { class: "tiny", text: [x.type, x.area, x.note].filter(Boolean).join(" ・ ") }),
+        h("div", { style: "display:flex;justify-content:space-between;align-items:center;gap:.5rem" },
+          h("span", { class: "tiny", text: x.source ? `出どころ：${x.source}` : "" }), addBtn)));
+    }
+  }
+  // 調べたページ（https のものだけリンクにする）
+  const chunks = ((meta && meta.groundingChunks) || []).map((c) => c && c.web).filter((w) => w && /^https:\/\//.test(w.uri || ""));
+  if (chunks.length) {
+    box.append(h("details", { class: "tiny", style: "margin-top:.5rem" }, h("summary", { text: `AIが調べたページ（${chunks.length}件）` }),
+      h("ul", { style: "margin:.3rem 0;padding-left:1.1rem" }, chunks.slice(0, 12).map((w) =>
+        h("li", {}, h("a", { href: w.uri, target: "_blank", rel: "noopener noreferrer", text: w.title || w.uri }))))));
+  }
+  // Google検索の候補（Google検索を使ったときは表示するきまり）。見た目が混ざらないよう shadow DOM に入れる
+  const rendered = meta && meta.searchEntryPoint && meta.searchEntryPoint.renderedContent;
+  if (rendered) {
+    const host = h("div", { style: "margin-top:.5rem" });
+    const root = host.attachShadow({ mode: "open" });
+    root.innerHTML = rendered;
+    root.querySelectorAll("script").forEach((el) => el.remove());
+    root.querySelectorAll("a").forEach((a) => { a.target = "_blank"; a.rel = "noopener noreferrer"; });
+    box.append(host);
+  }
 }
 
 $("loginBtn").addEventListener("click", loginGoogle);

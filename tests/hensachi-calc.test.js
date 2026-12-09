@@ -118,3 +118,21 @@ test("模試と定期テストから学校の偏差値を逆算", () => {
   assert.equal(H.estimateSchoolH([school("2026-07-01", 350, { provisional: true }), moshi("2026-07-20", 58)], {}), null);
   assert.equal(H.estimateSchoolH([school("2026-07-01", 350)], {}), null);
 });
+
+test("おすすめの学校：お願いの文と、AIの答えの読み取り", () => {
+  const prompt = H.buildSchoolPrompt({ stage: "chu", region: "神奈川県 横浜市", hensachi: 58.2, memo: "共学" });
+  assert.ok(prompt.includes("神奈川県 横浜市") && prompt.includes("高校受験") && prompt.includes("61〜65"));
+  assert.ok(H.buildSchoolPrompt({ stage: "kou", region: "関東", hensachi: 55 }).includes("大学・学部"));
+
+  const text = '検索しました。\n```json\n{"schools":[' +
+    '{"name":"A高校","band":"challenge","hensachi":63,"area":"横浜市","type":"公立","note":"進学","source":"サイトX"},' +
+    '{"name":"A高校","band":"match","hensachi":58,"area":"","type":"","note":"","source":""},' + // 名前が重複 → 1つに
+    '{"name":"B高校","band":"near","hensachi":55},' + // band がおかしい → 捨てる
+    '{"name":"C高校","band":"safe","hensachi":"52"},' + // 文字の数字は数にする
+    '{"name":"D高校","band":"safe","hensachi":120}' + // ありえない偏差値 → 捨てる
+    ']}\n```';
+  const r = H.parseSchoolSuggestions(text);
+  assert.deepEqual(r.map((x) => x.name), ["A高校", "C高校"]);
+  assert.equal(r[1].hensachi, 52);
+  assert.throws(() => H.parseSchoolSuggestions("見つかりませんでした"));
+});
