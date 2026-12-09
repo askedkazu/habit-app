@@ -149,6 +149,14 @@
     .msg { font-size: .8rem; color: var(--critical); margin: .5rem 0 0; min-height: 0; }
     .msg:empty { display: none; }
     .link-btn.armed { background: var(--critical); color: #fff; border-radius: .5rem; }
+    .warn {
+      display: flex; gap: .45rem; align-items: flex-start;
+      margin: .6rem 0 0; padding: .6rem .75rem;
+      background: #fff7e0; border: 1px solid #f6d58a; border-left: 4px solid var(--warning); border-radius: .6rem;
+      font-size: .84rem; line-height: 1.6; color: #4a3200;
+    }
+    .warn::before { content: "⚠️"; flex: none; }
+    .warn b { color: #2b1d00; }
     .empty { text-align: center; color: var(--text-sub); font-size: .85rem; padding: 1.5rem .5rem; }
   </style>
 </head>
@@ -247,9 +255,10 @@
         <div class="formula">学校の偏差値 ＋（校内偏差値 − 50）× ちらばりの比</div>
         <p>ちらばりの比は、入試なしの学校が 1.0、入試ありの学校が 0.7。入試がある学校は学力の近い人が集まるので、
           校内の差が全国では小さくなるからです。</p>
-        <p class="tiny">②はあくまで目安で、±3くらいずれることがあります。本当の全国偏差値は模試を受けると分かります。
-          模試の結果を入れると、グラフや志望校の判定はそちらを優先します。また、志望校の偏差値は本や塾・模試の会社によって基準がちがうので、
-          同じ会社の数字どうしでくらべるのがいちばん正確です。</p>
+        <div class="warn"><div><b>②はあくまで目安です。±3くらいずれることがあります。</b>
+          本当の全国偏差値は模試を受けると分かります。模試の結果を入れると、グラフや志望校の判定はそちらを優先します。</div></div>
+        <div class="warn"><div><b>志望校の偏差値は、出どころで基準がちがいます。</b>
+          本・塾・模試の会社によって同じ学校でも数字が変わるので、同じ会社の数字どうしでくらべるのがいちばん正確です。</div></div>
       </div>
     </section>
 
@@ -767,7 +776,9 @@ function renderRecords() {
             h("td", { class: "num", text: res ? (res.estRank ? `${res.estRank}位` : `上位${Math.max(1, Math.round(res.percentile))}%`) : "—" }));
         })));
       if (rec.rows.some((r) => (H.schoolHensachi(r, count) || {}).method === "guess")) {
-        card.append(h("p", { class: "tiny", style: "margin:.3rem 0 0", text: "* 標準偏差が分からないので目安で計算。「直す」から標準偏差・順位・最高点と最低点のどれかを入れると正確になります。" }));
+        card.append(h("div", { class: "warn" }, h("div", {},
+          h("b", { text: "* は目安の計算です（標準偏差が分からないため）。" }),
+          "「直す」から標準偏差・順位・最高点と最低点のどれかを入れると、正確になります。")));
       }
     }
 
@@ -887,6 +898,11 @@ function renderGraph() {
   box.append(svg);
   const tip = h("div", { class: "tip" });
   box.append(tip);
+  if (hasEst) {
+    box.append(h("div", { class: "warn" }, h("div", {},
+      h("b", { text: "白ぬきの点は、定期テストからの推定です（±3くらいずれることがあります）。" }),
+      hasReal ? "塗りつぶしの点が、模試の本物の偏差値です。" : "模試を受けて結果を入れると、本物の偏差値でくらべられます。")));
+  }
 
   let cur = -1;
   function show(i) {
@@ -957,6 +973,11 @@ function renderGoals() {
   if (now) {
     nc.append(h("div", { class: "big" }, f1(now.sum.national), " ", h("small", { text: now.sum.estimated ? "（全国・推定）" : "" })),
       h("div", { class: "sub", text: `${now.rec.name}（${fmtDate(now.rec.date)}）から` + (now.sum.estimated ? ` ・ だいたい ${f1(now.sum.low)}〜${f1(now.sum.high)}` : "") }));
+    if (now.sum.estimated) {
+      nc.append(h("div", { class: "warn" }, h("div", {},
+        h("b", { text: "定期テストからの推定なので、±3くらいずれることがあります。" }),
+        "下の判定は「だいたいの位置」として見てね。模試の結果を入れると、そちらでくらべます。")));
+    }
   } else {
     nc.append(h("div", { class: "empty", text: "テストの結果を入れると、志望校とくらべられます。" }));
   }
@@ -993,9 +1014,6 @@ function renderGoals() {
       renderGoals();
     })));
     card.append(item);
-  }
-  if (now && now.sum.estimated) {
-    card.append(h("p", { class: "tiny", style: "margin:.4rem 0 0", text: "定期テストからの推定は ±3 くらいずれることがあります。判定は「だいたいの位置」として見てね。模試の結果を入れると、そちらでくらべます。" }));
   }
   list.append(card);
 }
