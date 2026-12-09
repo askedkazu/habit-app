@@ -1,0 +1,99 @@
+// 偏差値の計算のテスト。実行: node --test tests/hensachi-calc.test.js
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const H = require("../hensachi-calc.js");
+
+const near = (a, b, eps = 0.05) => assert.ok(Math.abs(a - b) < eps, `${a} ≒ ${b}`);
+
+test("正規分布の関数", () => {
+  near(H.normCdf(0), 0.5, 1e-6);
+  near(H.normCdf(1), 0.8413, 1e-3);
+  near(H.normInv(0.975), 1.96, 1e-3);
+  near(H.normInv(0.5), 0, 1e-9);
+  near(H.normInv(0.01), -2.326, 1e-3);
+});
+
+test("標準偏差が分かれば、教科書どおりの式", () => {
+  const r = H.schoolHensachi({ score: 80, avg: 60, sd: 10, max: 100 }, 200);
+  assert.equal(r.method, "sd");
+  near(r.t, 70);
+  near(r.percentile, 2.28, 0.05); // 上位約2.3%
+  assert.equal(r.estRank, 5);
+});
+
+test("平均点ちょうどなら50", () => {
+  near(H.schoolHensachi({ score: 62, avg: 62, max: 100 }, 150).t, 50);
+});
+
+test("順位から：200人中1番と200番は対称、真ん中は50", () => {
+  const top = H.schoolHensachi({ score: 95, avg: 60, rank: 1 }, 200);
+  const last = H.schoolHensachi({ score: 20, avg: 60, rank: 200 }, 200);
+  assert.equal(top.method, "rank");
+  near(top.t + last.t, 100, 1e-6);
+  near(H.schoolHensachi({ score: 60, avg: 60, rank: 100.5 }, 200).t, 50, 1e-6);
+  assert.equal(top.estRank, 1);
+  assert.ok(top.sd > 0); // 点数から標準偏差も逆算できる
+});
+
+test("最高点・最低点から標準偏差を見積もる", () => {
+  const r = H.schoolHensachi({ score: 70, avg: 60, hi: 100, lo: 20 }, 100);
+  assert.equal(r.method, "range");
+  near(r.sd, 80 / H.rangeFactor(100), 1e-9);
+  near(H.rangeFactor(30), 4.08, 0.05); // 30人なら 範囲 ≒ 標準偏差の約4倍
+});
+
+test("何もなければ目安の標準偏差（満点の17%、合計は14%）", () => {
+  const r = H.schoolHensachi({ score: 77, avg: 60, max: 100 }, 100);
+  assert.equal(r.method, "guess");
+  near(r.t, 60);
+  near(H.defaultSd(500), 70, 1e-9);
+});
+
+test("入力が足りなければ null", () => {
+  assert.equal(H.schoolHensachi({ score: 70 }, 100), null);
+});
+
+test("全国偏差値の推定と、志望校に必要な点数", () => {
+  near(H.toNational(60, 50, "none").value, 60);
+  near(H.toNational(60, 62, "exam").value, 69);
+  near(H.toNational(50, 62, "exam").value, 62);
+  // 学校の偏差値62・入試あり・平均300点・標準偏差70 で全国65に届くには
+  const need = H.neededFor(65, 62, "exam", 300, 70, 500);
+  near(need.t, 50 + 3 / 0.7);
+  near(need.score, 300 + (3 / 0.7) / 10 * 70);
+  assert.equal(need.overMax, false);
+});
+
+test("判定", () => {
+  assert.equal(H.judge(5).key, "safe");
+  assert.equal(H.judge(0).key, "ok");
+  assert.equal(H.judge(-2).key, "near");
+  assert.equal(H.judge(-5).key, "push");
+  assert.equal(H.judge(-10).key, "far");
+});
+
+test("1回分のまとめ：合計の行があればそれを使う", () => {
+  const profile = { schoolH: 55, schoolType: "none", count: 160 };
+  const rec = { kind: "school", rows: [
+    { name: "国語", score: 70, avg: 60, sd: 10, max: 100 },
+    { name: "5教科合計", score: 380, avg: 300, sd: 40, max: 500 },
+  ] };
+  const s = H.summarize(rec, profile);
+  near(s.school, 70);
+  near(s.national, 75);
+  assert.equal(s.basis, "5教科合計");
+  assert.ok(s.pointRow);
+});
+
+test("1回分のまとめ：合計がなければ教科の平均、模試は本物の偏差値", () => {
+  const profile = { schoolH: 50, schoolType: "none", count: 100 };
+  const s = H.summarize({ kind: "school", rows: [
+    { name: "国語", score: 70, avg: 60, sd: 10 },
+    { name: "数学", score: 50, avg: 60, sd: 10 },
+  ] }, profile);
+  near(s.school, 50);
+  assert.equal(s.pointRow, null);
+  const m = H.summarize({ kind: "moshi", rows: [{ name: "国語", hensachi: 58 }, { name: "3教科", hensachi: 61 }] }, profile);
+  assert.equal(m.national, 61);
+  assert.equal(m.estimated, false);
+});

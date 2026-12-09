@@ -1,0 +1,171 @@
+/* ==========================================================
+   偏差値ノート - 計算部分（画面に触らないので node でも試せる）
+
+   ・校内偏差値 = 50 + 10 × (自分の点 − 平均点) ÷ 標準偏差
+   ・標準偏差（点数のちらばり）が分からないときは、
+       1) 順位 → 2) 最高点と最低点 → 3) 目安（満点の17%）の順で考える
+   ・全国偏差値（推定）= 学校の偏差値 + (校内偏差値 − 50) × ちらばりの比
+       入試なしの学校は 1.0、入試ありの学校は 0.7（生徒の学力が近いので幅がせまい）
+   どれも「目安」。本物の全国偏差値は模試でしか分からない。
+   ========================================================== */
+(function (root) {
+  "use strict";
+
+  /** 標準正規分布の累積確率 P(Z ≤ z)（Abramowitz & Stegun 7.1.26、誤差 1.5e-7） */
+  function normCdf(z) {
+    const t = 1 / (1 + 0.3275911 * Math.abs(z) / Math.SQRT2);
+    const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t *
+      Math.exp(-(z * z) / 2);
+    return z >= 0 ? (1 + y) / 2 : (1 - y) / 2;
+  }
+
+  /** normCdf の逆（Acklam の近似）。0 < p < 1 */
+  function normInv(p) {
+    if (!(p > 0 && p < 1)) return NaN;
+    const a = [-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00];
+    const b = [-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01];
+    const c = [-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00];
+    const d = [7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00];
+    const lo = 0.02425;
+    if (p < lo) {
+      const q = Math.sqrt(-2 * Math.log(p));
+      return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+    }
+    if (p > 1 - lo) return -normInv(1 - p);
+    const q = p - 0.5;
+    const r = q * q;
+    return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+  }
+
+  const num = (v) => (v === "" || v === null || v === undefined || !isFinite(Number(v)) ? null : Number(v));
+
+  /** 学校のタイプごとの「ちらばりの比」。入試ありの学校は生徒の学力が近いので、校内の1点差が全国では小さくなる */
+  const SCHOOL_TYPES = {
+    none: { label: "入試なし（地元の公立中など）", ratio: 1.0 },
+    exam: { label: "入試あり（私立・国立・中高一貫など）", ratio: 0.7 },
+  };
+
+  /** 満点から標準偏差の目安。合計（満点300以上）は教科どうしで打ち消し合う分、少し小さめ */
+  function defaultSd(max) {
+    const m = num(max) || 100;
+    return m * (m >= 300 ? 0.14 : 0.17);
+  }
+
+  /** N人のときの「最高点−最低点」が標準偏差の何倍になりやすいか（Blom の近似） */
+  function rangeFactor(n) {
+    return 2 * normInv((n - 0.375) / (n + 0.25));
+  }
+
+  /**
+   * 定期テストの1教科（または合計）の校内偏差値を出す。
+   * row: { score, max, avg, sd?, rank?, hi?, lo? }、count: 人数
+   * 返り値: { t, z, sd, method, percentile, estRank } / 入力が足りなければ null
+   *   method: "sd"（標準偏差を入力）| "rank"（順位から）| "range"（最高点・最低点から）| "guess"（目安）
+   */
+  function schoolHensachi(row, count) {
+    const score = num(row.score);
+    const avg = num(row.avg);
+    if (score === null || avg === null) return null;
+    const n = num(count);
+    const sdIn = num(row.sd);
+    const rank = num(row.rank);
+    const hi = num(row.hi);
+    const lo = num(row.lo);
+
+    let z = null;
+    let sd = null;
+    let method = null;
+
+    if (sdIn !== null && sdIn > 0) {
+      sd = sdIn;
+      method = "sd";
+    } else if (rank !== null && n !== null && n >= 2 && rank >= 1 && rank <= n) {
+      // 順位から「上から何%の位置か」→ その位置の z を出す（同点・ちらばりの形に関係なく使える）
+      z = normInv(1 - (rank - 0.5) / n);
+      method = "rank";
+      const s = (score - avg) / z;
+      if (Math.abs(z) > 0.1 && s > 0) sd = s;
+    } else if (hi !== null && lo !== null && hi > lo) {
+      const nn = n !== null && n >= 2 ? n : 30;
+      sd = (hi - lo) / rangeFactor(nn);
+      method = "range";
+    } else {
+      sd = defaultSd(row.max);
+      method = "guess";
+    }
+
+    if (z === null) z = (score - avg) / sd;
+    const t = 50 + 10 * z;
+    const percentile = (1 - normCdf(z)) * 100; // 上位何%
+    let estRank = null;
+    if (n !== null && n >= 1) {
+      estRank = method === "rank" ? rank : Math.min(n, Math.max(1, Math.round(n * (1 - normCdf(z)) + 0.5)));
+    }
+    return { t, z, sd, method, percentile, estRank };
+  }
+
+  /** 校内偏差値 → 全国偏差値（推定）。low/high は「このくらいずれるかも」の幅 */
+  function toNational(t, schoolH, schoolType) {
+    const h = num(schoolH) === null ? 50 : num(schoolH);
+    const ratio = (SCHOOL_TYPES[schoolType] || SCHOOL_TYPES.none).ratio;
+    const value = h + (t - 50) * ratio;
+    const half = 2 + Math.abs(t - 50) * 0.15;
+    return { value, low: value - half, high: value + half, ratio };
+  }
+
+  /** 全国偏差値 target に届くには、校内偏差値・点数がいくつ必要か */
+  function neededFor(target, schoolH, schoolType, avg, sd, max) {
+    const h = num(schoolH) === null ? 50 : num(schoolH);
+    const ratio = (SCHOOL_TYPES[schoolType] || SCHOOL_TYPES.none).ratio;
+    const t = 50 + (target - h) / ratio;
+    if (num(avg) === null || !(sd > 0)) return { t, score: null };
+    const score = num(avg) + ((t - 50) / 10) * sd;
+    return { t, score, overMax: num(max) !== null && score > num(max) };
+  }
+
+  /** 志望校との差（いまの偏差値 − 志望校の偏差値）を、ことばで判定 */
+  function judge(diff) {
+    if (diff >= 3) return { key: "safe", mark: "◎", label: "合格圏" };
+    if (diff >= 0) return { key: "ok", mark: "○", label: "合格ラインぎりぎり" };
+    if (diff >= -3) return { key: "near", mark: "△", label: "あと少し" };
+    if (diff >= -7) return { key: "push", mark: "▲", label: "がんばりどころ" };
+    return { key: "far", mark: "☆", label: "大きく伸ばすチャンス" };
+  }
+
+  /** 合計の行（「合計」「総合」「5教科」など）を探す */
+  function findTotalRow(rows) {
+    return rows.find((r) => /合計|総合|総計|[35３５三五]教科|全体/.test(r.name || "")) || null;
+  }
+
+  /**
+   * 1回分のテストの「代表の偏差値」を出す。
+   * 定期テスト: 合計の行があればそれ、なければ各教科の校内偏差値の平均 → 全国（推定）
+   * 模試: 合計の行があればそれ、なければ各教科の偏差値の平均（本物の偏差値なので推定ではない）
+   */
+  function summarize(record, profile) {
+    const p = profile || {};
+    if (record.kind === "moshi") {
+      const rows = (record.rows || []).filter((r) => num(r.hensachi) !== null);
+      if (!rows.length) return null;
+      const total = findTotalRow(rows);
+      const value = total ? num(total.hensachi) : rows.reduce((s, r) => s + num(r.hensachi), 0) / rows.length;
+      return { national: value, low: value, high: value, estimated: false, school: null, basis: total ? total.name : "教科の平均" };
+    }
+    const count = num(record.count) !== null ? record.count : p.count;
+    const results = (record.rows || []).map((r) => ({ row: r, res: schoolHensachi(r, count) })).filter((x) => x.res);
+    if (!results.length) return null;
+    const total = results.find((x) => findTotalRow([x.row]));
+    const t = total ? total.res.t : results.reduce((s, x) => s + x.res.t, 0) / results.length;
+    const nat = toNational(t, p.schoolH, p.schoolType);
+    return {
+      national: nat.value, low: nat.low, high: nat.high, estimated: true, school: t,
+      basis: total ? total.row.name : "教科の平均",
+      // 「あと何点」を出せるのは、合計の行があるか、1教科だけのとき
+      pointRow: total || (results.length === 1 ? results[0] : null),
+    };
+  }
+
+  const api = { normCdf, normInv, defaultSd, rangeFactor, schoolHensachi, toNational, neededFor, judge, summarize, findTotalRow, SCHOOL_TYPES };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.Hensachi = api;
+})(typeof window !== "undefined" ? window : globalThis);
