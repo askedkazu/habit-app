@@ -162,6 +162,13 @@
   <main>
     <!-- ===================== テスト ===================== -->
     <section id="tab-tests" class="tab active">
+      <div id="account" class="card" hidden>
+        <h2>☁️ Googleアカウントで同期</h2>
+        <p id="accountText" class="sub" style="margin:0 0 .6rem"></p>
+        <button id="loginBtn" class="btn" type="button">Googleでログイン</button>
+        <div style="text-align:right"><button id="logoutBtn" class="link-btn" type="button" hidden>ログアウト</button></div>
+        <p class="tiny" style="margin:.4rem 0 0">ちょいステップと同じアカウントです。メールアドレスで作ったアカウントは、ちょいステップでログインするとこちらでも使えます。</p>
+      </div>
       <div class="card">
         <h2>🏫 わたしの学校</h2>
         <div class="grid2">
@@ -278,6 +285,7 @@
   </nav>
 </div>
 
+<script src="firebase-config.js"></script>
 <script src="hensachi-calc.js"></script>
 <script>
 "use strict";
@@ -298,42 +306,50 @@ function load() {
 const state = load();
 function saveLocal() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* 保存できない環境 */ } }
 
-/* アーティファクト（claude.ai）で開いたときは、記録をアカウントに保存する（本人だけが読める場所）。
-   ふつうのブラウザで開いたときは、これまでどおり端末の localStorage だけ。 */
-let cloud = null; // { db, uid }
-const unsynced = { records: new Map(), goals: new Map() }; // つながる前に入れたもの
+/* 保存先は3通り。どれでも、まず端末（localStorage）にも保存しておく。
+   ・claude.ai のアーティファクトで開いたとき：claude.ai のアカウント（本人だけが読める場所）
+   ・公開URL（GitHub Pages）でログインしているとき：Googleアカウント（Firestore の users/{uid} の hensachi 欄。
+     ちょいステップと同じアカウント・同じ場所。ちょいステップは merge で書くので、互いに消し合わない）
+   ・それ以外：端末だけ */
+let backend = null; // { put(kind, item), drop(kind, id), profile() }
+const unsynced = { records: new Map(), goals: new Map() }; // アーティファクトで、つながる前に入れたもの
 const STORE_TEXT = {
   local: "データはこの端末（ブラウザ）の中だけに保存されます。",
   loading: "アカウントの記録を読み込んでいます…",
   cloud: "あなたのアカウントに保存しています（あなただけが見られます。ほかの端末で開いても同じ記録が出ます）。",
+  google: "Googleアカウントに保存しています。ほかの端末でも、同じアカウントでログインすれば同じ記録が出ます。",
   slow: "アカウントの読み込みに時間がかかっています。入れた記録は、つながりしだい保存します。",
   error: "アカウントへの保存に失敗しました。通信を確かめて、もう一度入れてください。",
 };
 function setStore(kind) { $("storeNote").textContent = STORE_TEXT[kind]; }
-const listCol = (kind) => cloud.db.collection(`data/users/${cloud.uid}/lists/${kind}`);
-function cloudWrite(fn) {
-  if (!cloud) return;
-  Promise.resolve().then(fn).catch(() => setStore("error"));
-}
+function cloudWrite(fn) { Promise.resolve().then(fn).catch((e) => { console.error(e); setStore("error"); }); }
 function putItem(kind, item) {
   saveLocal();
-  if (cloud) cloudWrite(() => listCol(kind).doc(item.id).set(item));
+  if (backend) cloudWrite(() => backend.put(kind, item));
   else unsynced[kind].set(item.id, item);
 }
 function dropItem(kind, id) {
   saveLocal();
   unsynced[kind].delete(id);
-  cloudWrite(() => listCol(kind).doc(id).delete());
+  if (backend) cloudWrite(() => backend.drop(kind, id));
 }
 let profileTimer = null;
 function putProfile() {
   saveLocal();
   clearTimeout(profileTimer);
-  profileTimer = setTimeout(() => cloudWrite(() => cloud.db.collection(`data/users/${cloud.uid}`).doc("profile").set({ ...state.profile })), 600);
+  if (backend) profileTimer = setTimeout(() => cloudWrite(() => backend.profile()), 600);
+}
+// アカウントから届いた記録を画面に入れる
+function applyRemote(records, goals, profile) {
+  state.records = records.filter((r) => r && r.id && Array.isArray(r.rows));
+  state.goals = goals.filter((g) => g && g.id && typeof g.h === "number");
+  if (profile) { state.profile = { ...profile }; fillProfile(); }
+  saveLocal();
+  renderAll();
 }
 
-async function connectCloud() {
-  if (!window.claude || typeof window.claude.use !== "function") return;
+/* ---------- claude.ai のアーティファクト ---------- */
+async function connectArtifact() {
   $("homeLink").hidden = true; // アーティファクトの中では、ちょいステップへのリンクは使えない
   setStore("loading");
   let db = null, user = null, uid = null;
@@ -342,7 +358,13 @@ async function connectCloud() {
     if (db && user) uid = await user.id();
   } catch (e) { /* 使えない */ }
   if (!db || !uid) { setStore("local"); return; }
-  cloud = { db, uid };
+  const listCol = (kind) => db.collection(`data/users/${uid}/lists/${kind}`);
+  const profileDoc = db.collection(`data/users/${uid}`).doc("profile");
+  backend = {
+    put: (kind, item) => listCol(kind).doc(item.id).set(item),
+    drop: (kind, id) => listCol(kind).doc(id).delete(),
+    profile: () => profileDoc.set({ ...state.profile }),
+  };
   const timer = setTimeout(() => setStore("slow"), 10000);
   const got = new Set();
   const arrived = (k) => {
@@ -354,27 +376,135 @@ async function connectCloud() {
       // キャッシュだけで空のときは「まだ分からない」ので、画面の記録を消さない
       if (snap.metadata && snap.metadata.fromCache && !snap.docs.length) return;
       const items = snap.docs.map((d) => d.data()).filter((x) => x && x.id);
-      // つながる前に入れたものを、アカウントにも保存する
       for (const [id, item] of unsynced[kind]) {
         if (!items.some((x) => x.id === id)) items.push(item);
-        cloudWrite(() => listCol(kind).doc(id).set(item));
+        cloudWrite(() => backend.put(kind, item));
       }
       unsynced[kind].clear();
-      state[kind] = kind === "records" ? items.filter((r) => Array.isArray(r.rows)) : items.filter((g) => typeof g.h === "number");
-      saveLocal();
-      renderAll();
+      if (kind === "records") applyRemote(items, state.goals, null);
+      else applyRemote(state.records, items, null);
       arrived(kind);
     }, () => setStore("error"));
   }
-  db.collection(`data/users/${uid}`).doc("profile").onSnapshot((snap) => {
-    if (snap.exists) {
-      state.profile = { ...snap.data() };
-      fillProfile();
-      saveLocal();
-      renderAll();
-    }
+  profileDoc.onSnapshot((snap) => {
+    if (snap.exists) applyRemote(state.records, state.goals, snap.data());
     arrived("profile");
   }, () => setStore("error"));
+}
+
+/* ---------- Googleアカウント（Firebase。ちょいステップと同じプロジェクト） ---------- */
+const FIREBASE_SDK = "https://www.gstatic.com/firebasejs/12.19.0";
+const SYNCED_KEY = KEY + "-synced-uid"; // この端末のデータを、どのアカウントと同期済みか
+let fb = null;
+
+function setAccount(user, note) {
+  const box = $("account");
+  box.hidden = false;
+  $("accountText").textContent = note || (user
+    ? `${user.displayName || user.email || "Googleアカウント"} でログイン中。自動で同期します。`
+    : "ログインすると、記録をGoogleアカウントに保存して、スマホとパソコンで同じ記録を見られます。");
+  $("loginBtn").hidden = !!user;
+  $("logoutBtn").hidden = !user;
+}
+
+async function connectFirebase() {
+  const config = window.FIREBASE_CONFIG;
+  if (!config) return;
+  if (location.protocol === "file:") { setAccount(null, "Googleアカウントでの同期は、公開URL（GitHub Pages）から開いたときに使えます。"); $("loginBtn").disabled = true; return; }
+  setAccount(null, "アカウントの機能を読み込んでいます…");
+  try {
+    const [appMod, authMod, fsMod] = await Promise.all([
+      import(`${FIREBASE_SDK}/firebase-app.js`),
+      import(`${FIREBASE_SDK}/firebase-auth.js`),
+      import(`${FIREBASE_SDK}/firebase-firestore.js`),
+    ]);
+    const app = appMod.initializeApp(config);
+    // ちょいステップと同じく App Check を有効にしておく（設定されているときだけ）
+    const ac = window.FIREBASE_APP_CHECK;
+    if (ac && ac.siteKey) {
+      const m = await import(`${FIREBASE_SDK}/firebase-app-check.js`);
+      const Provider = ac.provider === "recaptcha-enterprise" ? m.ReCaptchaEnterpriseProvider : m.ReCaptchaV3Provider;
+      m.initializeAppCheck(app, { provider: new Provider(ac.siteKey), isTokenAutoRefreshEnabled: true });
+    }
+    fb = { authMod, fsMod, auth: authMod.getAuth(app), db: fsMod.getFirestore(app), unsub: null };
+    // ちょいステップでログインしていれば、ここでもそのままログイン状態になる（同じサイト・同じプロジェクト）
+    authMod.onAuthStateChanged(fb.auth, (user) => {
+      if (fb.unsub) { fb.unsub(); fb.unsub = null; }
+      backend = null;
+      setAccount(user);
+      if (!user) { setStore("local"); return; }
+      watchGoogle(user);
+    });
+  } catch (e) {
+    console.error(e);
+    setAccount(null, "アカウントの機能を読み込めませんでした。記録はこの端末に保存します。");
+    $("loginBtn").hidden = true;
+  }
+}
+
+function watchGoogle(user) {
+  const { doc, setDoc, deleteField, onSnapshot } = fb.fsMod;
+  const ref = doc(fb.db, "users", user.uid);
+  const write = (data) => setDoc(ref, { hensachi: data }, { merge: true });
+  backend = {
+    put: (kind, item) => write({ [kind]: { [item.id]: item } }),
+    drop: (kind, id) => write({ [kind]: { [id]: deleteField() } }),
+    profile: () => write({ profile: { ...state.profile } }),
+  };
+  setStore("loading");
+  let first = true;
+  fb.unsub = onSnapshot(ref, (snap) => {
+    if (snap.metadata.fromCache && !snap.exists()) return; // まだ分からない
+    const h = (snap.exists() && snap.data().hensachi) || {};
+    const records = Object.values(h.records || {});
+    const goals = Object.values(h.goals || {});
+    let profile = h.profile || null;
+    if (first) {
+      first = false;
+      // この端末でまだこのアカウントと同期したことがなければ、端末にある記録をアカウントにも入れる
+      // （同期済みなら、ほかの端末で消したものを生き返らせないよう、アカウントの内容を正とする）
+      let alreadySynced = false;
+      try { alreadySynced = localStorage.getItem(SYNCED_KEY) === user.uid; } catch (e) { /* なし */ }
+      if (!alreadySynced) {
+        for (const r of state.records) if (!records.some((x) => x.id === r.id)) { records.push(r); cloudWrite(() => backend.put("records", r)); }
+        for (const g of state.goals) if (!goals.some((x) => x.id === g.id)) { goals.push(g); cloudWrite(() => backend.put("goals", g)); }
+        if (!profile) { profile = { ...state.profile }; cloudWrite(() => backend.profile()); }
+        try { localStorage.setItem(SYNCED_KEY, user.uid); } catch (e) { /* なし */ }
+      }
+    }
+    applyRemote(records, goals, profile);
+    setStore("google");
+  }, (e) => { console.error(e); setStore("error"); });
+}
+
+async function loginGoogle() {
+  if (!fb) return;
+  const { GoogleAuthProvider, signInWithPopup } = fb.authMod;
+  try {
+    await signInWithPopup(fb.auth, new GoogleAuthProvider());
+  } catch (e) {
+    if (e.code === "auth/popup-closed-by-user" || e.code === "auth/cancelled-popup-request") return;
+    console.error(e);
+    setAccount(null, e.code === "auth/popup-blocked"
+      ? "ポップアップがブロックされました。ブラウザの設定で許可してから、もう一度押してください。"
+      : "ログインできませんでした。時間をおいて、もう一度試してください。");
+  }
+}
+
+async function logoutGoogle() {
+  if (!fb) return;
+  await fb.authMod.signOut(fb.auth);
+  // ちょいステップと同じく、ログアウトしたらこの端末のデータは消す（アカウントには残る）
+  state.records = []; state.goals = [];
+  state.profile = { schoolH: 50, schoolType: "none", count: null };
+  try { localStorage.removeItem(KEY); localStorage.removeItem(SYNCED_KEY); } catch (e) { /* なし */ }
+  fillProfile();
+  renderAll();
+}
+
+function connectCloud() {
+  if (window.claude && typeof window.claude.use === "function") connectArtifact();
+  else connectFirebase();
 }
 
 function renderAll() {
@@ -870,6 +1000,8 @@ function renderGoals() {
   list.append(card);
 }
 
+$("loginBtn").addEventListener("click", loginGoogle);
+$("logoutBtn").addEventListener("click", logoutGoogle);
 renderRecords();
 connectCloud();
 </script>

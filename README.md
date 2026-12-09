@@ -152,12 +152,19 @@ APIキーがなくても「APIキーなしでデモ問題を試す」で画面�
 
 **▶ 開く：https://askedkazu.github.io/habit-app/hensachi.html**
 
-定期テストの点数から校内偏差値・全国偏差値（推定）を出し、志望校とくらべるページ。ちょいステップとは別のページで、
-データはその端末の localStorage（`hensachi-note-v1`）だけに保存する（アカウント同期なし）。
+定期テストの点数から校内偏差値・全国偏差値（推定）を出し、志望校とくらべるページ。ちょいステップとは別のページ。
+
+- **保存先**：まず端末の localStorage（`hensachi-note-v1`）に保存し、さらに
+  - 公開URLで **Googleでログイン** しているとき：ちょいステップと同じ Firebase の `users/{uid}` の `hensachi` 欄
+    （`{ profile, records: {id: 記録}, goals: {id: 志望校} }`）。ちょいステップは `merge` で書くので互いに消し合わない。
+    今の Firestore のルール（本人だけ読み書き＋管理者は読める）のままで動く。ちょいステップでログイン済みなら、こちらも自動でログイン状態になる
+  - claude.ai のアーティファクトで開いたとき：claude.ai の db（`data/users/<id>/…`、本人だけが読める場所）
+- 端末で初めてそのアカウントと同期するときだけ、端末にある記録をアカウントへ足す（`hensachi-note-v1-synced-uid` で記録）。
+  同期済みの端末ではアカウントの内容を正とし、ほかの端末で消したものを生き返らせない。ログアウトすると端末のデータは消す（アカウントには残る）
 
 | ファイル | 内容 |
 | --- | --- |
-| `hensachi.html` | 画面（テスト／グラフ／志望校の3タブ）。Tailwind なしで1ファイルにまとめてある |
+| `hensachi.html` | 画面（テスト／グラフ／志望校の3タブ）とログイン・同期。Tailwind なし。`firebase-config.js` を読み込む |
 | `hensachi-calc.js` | 計算だけの部分（画面に触らない）。`node --test tests/hensachi-calc.test.js` で試せる |
 
 - **校内偏差値** = 50 + 10 ×（自分の点 − 平均点）÷ 標準偏差
