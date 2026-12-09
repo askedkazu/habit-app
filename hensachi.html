@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>偏差値ノート</title>
-  <meta name="claude:search" content="中学生向けの偏差値計算アプリ。定期テストの点数・平均点・人数と学校の偏差値から、校内偏差値と全国偏差値の目安を出す。模試の偏差値も記録でき、折れ線グラフで移り変わりを見て、志望校の合格ラインとの差や、あと何点必要かが分かる。成績管理、偏差値計算機、受験の志望校判定。" />
+  <meta name="claude:search" content="中学生・高校生向けの偏差値計算アプリ。定期テストの点数・平均点・人数と学校の偏差値から、校内偏差値と全国偏差値の目安を出す。模試の偏差値も記録でき、折れ線グラフで移り変わりを見て、志望校（高校・大学）の合格ラインとの差や、あと何点必要かが分かる。成績管理、偏差値計算機、受験の志望校判定。" />
   <meta name="apple-mobile-web-app-title" content="偏差値ノート" />
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
   <meta name="theme-color" content="#ffffff" />
@@ -183,8 +183,12 @@
       </div>
       <div class="card">
         <h2>🏫 わたしの学校</h2>
+        <div id="stageSeg" class="seg">
+          <button type="button" data-stage="chu" class="on">中学生</button>
+          <button type="button" data-stage="kou">高校生</button>
+        </div>
         <div class="grid2">
-          <label class="field"><span>学校の偏差値</span>
+          <label class="field"><span id="pSchoolHLabel">学校の偏差値</span>
             <input id="pSchoolH" type="number" inputmode="decimal" step="0.1" placeholder="50" />
           </label>
           <label class="field"><span>学年の人数</span>
@@ -197,7 +201,7 @@
             <option value="exam">入試あり（私立・国立・中高一貫など）</option>
           </select>
         </label>
-        <p class="tiny">公立中で学校の偏差値が分からないときは 50 のままでOK（全国の真ん中くらい、として計算します）。</p>
+        <p id="pHelp" class="tiny">公立中で学校の偏差値が分からないときは 50 のままでOK（全国の真ん中くらい、として計算します）。</p>
       </div>
 
       <button id="openForm" class="btn" type="button">＋ テストの結果を入れる</button>
@@ -205,7 +209,7 @@
       <!-- 入力フォーム -->
       <div id="form" class="card" hidden style="margin-top:.85rem">
         <h2 id="formTitle">テストの結果を入れる</h2>
-        <div class="seg" role="tablist">
+        <div id="kindSeg" class="seg" role="tablist">
           <button type="button" data-kind="school" class="on">定期テスト</button>
           <button type="button" data-kind="moshi">模試（偏差値が出たもの）</button>
         </div>
@@ -222,11 +226,7 @@
         </label>
         <div id="fRows"></div>
         <button id="addRow" class="btn ghost" type="button">＋ 教科を追加</button>
-        <datalist id="subjects">
-          <option value="5教科合計"></option><option value="3教科合計"></option>
-          <option value="国語"></option><option value="数学"></option><option value="英語"></option>
-          <option value="理科"></option><option value="社会"></option>
-        </datalist>
+        <datalist id="subjects"></datalist>
         <p id="formMsg" class="msg" role="alert"></p>
         <div class="row-btns">
           <button id="cancelForm" class="btn plain" type="button">やめる</button>
@@ -240,7 +240,7 @@
     <!-- ===================== グラフ ===================== -->
     <section id="tab-graph" class="tab">
       <div class="card">
-        <h2>📈 全国偏差値の移り変わり</h2>
+        <h2 id="graphTitle">📈 全国偏差値の移り変わり</h2>
         <div id="legend" class="legend"></div>
         <div id="chart" class="chart-wrap"></div>
       </div>
@@ -275,13 +275,16 @@
           <input id="gName" type="text" placeholder="〇〇高校" />
         </label>
         <div class="grid2">
-          <label class="field"><span>合格の目安の偏差値</span>
+          <label class="field"><span id="gHLabel">合格の目安の偏差値</span>
             <input id="gH" type="number" inputmode="decimal" step="0.1" placeholder="例：62" />
           </label>
           <label class="field"><span>メモ（どこで調べたか など）</span>
             <input id="gMemo" type="text" placeholder="塾の資料" />
           </label>
         </div>
+        <div id="kouGoalWarn" class="warn" hidden><div><b>大学の偏差値は、模試の会社でかなりちがいます。</b>
+          たとえば進研模試の偏差値は、河合塾の全統模試より高めに出やすいです。志望校の偏差値と自分の模試の結果は、
+          同じ会社のものでくらべてね。メモに会社名を書いておくと安心です。</div></div>
         <p id="goalMsg" class="msg" role="alert"></p>
         <button id="addGoal" class="btn" type="button">追加する</button>
       </div>
@@ -610,8 +613,57 @@ function showTab(name) {
   if (name === "goals") renderGoals();
 }
 
+/* ---------- 中学生／高校生 ---------- */
+const STAGE = {
+  chu: {
+    schoolHLabel: "学校の偏差値",
+    help: "公立中で学校の偏差値が分からないときは 50 のままでOK（全国の真ん中くらい、として計算します）。",
+    subjects: ["5教科合計", "3教科合計", "国語", "数学", "英語", "理科", "社会", "5教科", "3教科"],
+    row: { school: "5教科合計", moshi: "5教科" },
+    goalName: "〇〇高校", goalH: "合格の目安の偏差値", goalMemo: "塾の資料",
+    natShort: "全国", natLong: "全国偏差値（推定）", graphTitle: "📈 全国偏差値の移り変わり",
+    types: { none: "入試なし（地元の公立中など）", exam: "入試あり（私立・国立・中高一貫など）" },
+  },
+  kou: {
+    schoolHLabel: "学校の平均偏差値（模試）",
+    help: "大学受験の模試（進研模試・全統模試など）での、学校全体の平均偏差値。先生や模試の成績表で分かることが多いです。分からなければ、高校の偏差値から5〜10引いた数が、おおまかな目安です。",
+    subjects: ["全科目合計", "現代の国語", "言語文化", "古典探究", "論理国語", "数学Ⅰ", "数学A", "数学Ⅱ", "数学B", "数学Ⅲ", "数学C",
+      "英語コミュニケーションⅠ", "英語コミュニケーションⅡ", "論理・表現Ⅰ", "物理基礎", "化学基礎", "生物基礎", "地学基礎", "物理", "化学", "生物",
+      "地理総合", "歴史総合", "日本史探究", "世界史探究", "公共", "情報Ⅰ", "総合", "英語", "数学", "国語", "理科", "地歴公民"],
+    row: { school: "", moshi: "総合" },
+    goalName: "〇〇大学 〇〇学部", goalH: "合格の目安の偏差値（ボーダー）", goalMemo: "河合塾のボーダー など",
+    natShort: "模試基準", natLong: "模試の偏差値（推定）", graphTitle: "📈 偏差値の移り変わり（模試の基準）",
+    types: { none: "学力の幅がとても広い学校", exam: "入試がある、ふつうの高校" },
+  },
+};
+const stage = () => (state.profile.stage === "kou" ? "kou" : "chu");
+const defaultRowName = (kind) => STAGE[stage()].row[kind];
+function applyStage() {
+  const st = STAGE[stage()];
+  document.querySelectorAll("#stageSeg button").forEach((b) => b.classList.toggle("on", b.dataset.stage === stage()));
+  $("pSchoolHLabel").textContent = st.schoolHLabel;
+  $("pHelp").textContent = st.help;
+  $("subjects").replaceChildren(...st.subjects.map((v) => h("option", { value: v })));
+  $("gName").placeholder = st.goalName;
+  $("gHLabel").textContent = st.goalH;
+  $("gMemo").placeholder = st.goalMemo;
+  $("kouGoalWarn").hidden = stage() !== "kou";
+  $("graphTitle").textContent = st.graphTitle;
+  for (const o of $("pSchoolType").options) o.textContent = st.types[o.value];
+}
+document.querySelectorAll("#stageSeg button").forEach((b) => b.addEventListener("click", () => {
+  if (b.dataset.stage === stage()) return;
+  state.profile.stage = b.dataset.stage;
+  // 高校はみんな入試を通っているので、ちらばりの比は「入試あり」にしておく（あとで変えられる）
+  if (state.profile.stage === "kou") state.profile.schoolType = "exam";
+  fillProfile();
+  putProfile();
+  renderAll();
+}));
+
 /* ---------- わたしの学校 ---------- */
 function fillProfile() {
+  applyStage();
   // 入力中の欄は書きかえない
   if (document.activeElement !== $("pSchoolH")) $("pSchoolH").value = state.profile.schoolH ?? 50;
   if (document.activeElement !== $("pSchoolType")) $("pSchoolType").value = state.profile.schoolType || "none";
@@ -640,14 +692,14 @@ function today() {
 
 function setKind(kind) {
   formKind = kind;
-  document.querySelectorAll(".seg button").forEach((b) => b.classList.toggle("on", b.dataset.kind === kind));
+  document.querySelectorAll("#kindSeg button").forEach((b) => b.classList.toggle("on", b.dataset.kind === kind));
   document.querySelectorAll(".school-only").forEach((el) => (el.hidden = kind !== "school"));
 }
-document.querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => {
+document.querySelectorAll("#kindSeg button").forEach((b) => b.addEventListener("click", () => {
   if (b.dataset.kind === formKind) return;
   setKind(b.dataset.kind);
   $("fRows").replaceChildren();
-  addRow({ name: b.dataset.kind === "school" ? "5教科合計" : "5教科" });
+  addRow({ name: defaultRowName(b.dataset.kind) });
 }));
 
 function numInput(field, label, value, placeholder) {
@@ -714,7 +766,7 @@ function refreshPreviews() {
     const nat = H.toNational(res.t, state.profile.schoolH, state.profile.schoolType);
     out.replaceChildren(
       "校内偏差値 ", h("b", { text: f1(res.t) }),
-      `　全国（推定）${f1(nat.value)}`,
+      `　${STAGE[stage()].natShort}（推定）${f1(nat.value)}`,
       h("div", { class: "tiny", text: METHOD_LABEL[res.method] + (res.estRank ? ` ・ ${count}人中 およそ${res.estRank}位` : "") }));
   });
 }
@@ -730,7 +782,7 @@ function openForm(rec) {
   $("fCount").value = rec ? (rec.count ?? "") : (state.profile.count ?? "");
   $("fRows").replaceChildren();
   if (rec) rec.rows.forEach((r) => addRow(r));
-  else addRow({ name: "5教科合計" });
+  else addRow({ name: defaultRowName("school") });
   $("form").hidden = false;
   $("openForm").hidden = true;
   $("form").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -751,7 +803,7 @@ $("saveForm").addEventListener("click", () => {
   if (formKind === "school" && rows.some((r) => r.score === null || r.avg === null)) {
     msg("自分の点と平均点は、両方入れてください"); return;
   }
-  rows.forEach((r, i) => { if (!r.name) r.name = rows.length === 1 ? "合計" : `教科${i + 1}`; });
+  rows.forEach((r, i) => { if (!r.name) r.name = rows.length === 1 ? (stage() === "kou" ? "科目" : "合計") : `教科${i + 1}`; });
   const rec = {
     id: editingId || String(Date.now()),
     createdAt: editingId ? (state.records.find((r) => r.id === editingId) || {}).createdAt || Date.now() : Date.now(),
@@ -819,7 +871,7 @@ function renderRecords() {
 
     if (sum) {
       card.append(h("div", { class: "national" },
-        h("div", {}, h("div", { class: "sub", text: sum.estimated ? "全国偏差値（推定）" : "偏差値" }),
+        h("div", {}, h("div", { class: "sub", text: sum.estimated ? STAGE[stage()].natLong : "偏差値" }),
           h("div", { class: "tiny", text: sum.basis === "教科の平均" ? "教科の平均" : sum.basis })),
         h("div", { style: "text-align:right" },
           h("div", { class: "big", text: f1(sum.national) }),
@@ -947,7 +999,7 @@ function renderGraph() {
     tip.replaceChildren(
       h("div", { style: "font-weight:700", text: p.rec.name }),
       h("div", { class: "tiny", text: fmtDate(p.rec.date) }),
-      h("div", {}, p.sum.estimated ? "全国（推定）" : "偏差値", " ", h("b", { text: f1(p.sum.national) })),
+      h("div", {}, p.sum.estimated ? `${STAGE[stage()].natShort}（推定）` : "偏差値", " ", h("b", { text: f1(p.sum.national) })),
       ...(p.sum.estimated ? [h("div", { class: "tiny", text: `だいたい ${f1(p.sum.low)}〜${f1(p.sum.high)} ・ 校内 ${f1(p.sum.school)}` })] : []));
     tip.style.display = "block";
     const scale = box.clientWidth / W;
@@ -976,7 +1028,7 @@ function renderGraph() {
 
   // 表
   $("chartTable").append(h("table", {},
-    h("tr", {}, h("th", { text: "日にち" }), h("th", { text: "テスト" }), h("th", { class: "num", text: "校内" }), h("th", { class: "num", text: "全国" })),
+    h("tr", {}, h("th", { text: "日にち" }), h("th", { text: "テスト" }), h("th", { class: "num", text: "校内" }), h("th", { class: "num", text: STAGE[stage()].natShort })),
     pts.slice().reverse().map((p) => h("tr", {},
       h("td", { text: p.rec.date.slice(5).replace("-", "/") }),
       h("td", { text: p.rec.name }),
@@ -1006,12 +1058,14 @@ function renderGoals() {
   const nc = $("nowCard");
   nc.replaceChildren(h("h2", { text: "📍 いまの偏差値" }));
   if (now) {
-    nc.append(h("div", { class: "big" }, f1(now.sum.national), " ", h("small", { text: now.sum.estimated ? "（全国・推定）" : "" })),
+    nc.append(h("div", { class: "big" }, f1(now.sum.national), " ", h("small", { text: now.sum.estimated ? `（${STAGE[stage()].natShort}・推定）` : "" })),
       h("div", { class: "sub", text: `${now.rec.name}（${fmtDate(now.rec.date)}）から` + (now.sum.estimated ? ` ・ だいたい ${f1(now.sum.low)}〜${f1(now.sum.high)}` : "") }));
     if (now.sum.estimated) {
-      nc.append(h("div", { class: "warn" }, h("div", {},
-        h("b", { text: "定期テストからの推定なので、±3くらいずれることがあります。" }),
-        "下の判定は「だいたいの位置」として見てね。模試の結果を入れると、そちらでくらべます。")));
+      nc.append(h("div", { class: "warn" }, h("div", {}, stage() === "kou"
+        ? [h("b", { text: "定期テストからの推定なので、±3〜5くらいずれることがあります。" }),
+          "大学受験は、模試の結果でくらべるのがいちばん確かです。模試の結果を入れると、そちらでくらべます。"]
+        : [h("b", { text: "定期テストからの推定なので、±3くらいずれることがあります。" }),
+          "下の判定は「だいたいの位置」として見てね。模試の結果を入れると、そちらでくらべます。"])));
     }
   } else {
     nc.append(h("div", { class: "empty", text: "テストの結果を入れると、志望校とくらべられます。" }));

@@ -159,7 +159,7 @@
     const nat = toNational(t, p.schoolH, p.schoolType);
     return {
       national: nat.value, low: nat.low, high: nat.high, estimated: true, school: t,
-      basis: total ? total.row.name : "教科の平均",
+      basis: total ? total.row.name : results.length === 1 ? results[0].row.name : "教科の平均",
       // 「あと何点」を出せるのは、合計の行があるか、1教科だけのとき
       pointRow: total || (results.length === 1 ? results[0] : null),
     };
