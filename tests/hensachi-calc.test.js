@@ -148,3 +148,9 @@ test("おすすめの学校：くずれた答えもゆるく読む", () => {
   // 本当に0校なら空（例外にしない）
   assert.deepEqual(H.parseSchoolSuggestions('{"schools":[]}', 58), []);
 });
+
+test("おすすめの学校：検索なしのお願いの文", () => {
+  const noSearch = H.buildSchoolPrompt({ stage: "chu", region: "東京都", hensachi: 63.7, search: false });
+  assert.ok(noSearch.includes("検索は使えません") && !noSearch.includes("Google検索で調べて"));
+  assert.ok(H.buildSchoolPrompt({ stage: "chu", region: "東京都", hensachi: 63.7 }).includes("Google検索で調べて"));
+});

@@ -283,7 +283,7 @@
       <div id="nowCard" class="card"></div>
       <div class="card">
         <h2>🔍 おすすめの学校をさがす</h2>
-        <p class="sub" style="margin:0 0 .6rem">地域と偏差値から、AIがGoogle検索で「チャレンジ校・実力相応校・安全校」を調べます。</p>
+        <p class="sub" style="margin:0 0 .6rem">地域と偏差値から、AIが「チャレンジ校・実力相応校・安全校」をさがします。</p>
         <label class="field"><span>地域</span>
           <input id="sRegion" type="text" placeholder="例：神奈川県 横浜市" />
         </label>
@@ -1192,6 +1192,15 @@ const SUGGEST_MODELS = [
   { model: "gemini-3.5-flash-lite" }, // 軽くて速いモデル
   { model: "gemini-3.8-flash", thinkingLow: true }, // だめなときの予備
 ];
+// Firebase の無料プランでは「Google検索付きのAI」が使えない（回数の上限0）。
+// 一度断られたら1日は検索なしだけで調べる（有料プランにすれば、次の日から自動で検索付きに戻る）
+const NOSEARCH_KEY = KEY + "-nosearch-until";
+function searchBlocked() {
+  try { return Number(localStorage.getItem(NOSEARCH_KEY) || 0) > Date.now(); } catch (e) { return false; }
+}
+function blockSearchForADay() {
+  try { localStorage.setItem(NOSEARCH_KEY, String(Date.now() + 24 * 60 * 60 * 1000)); } catch (e) { /* なし */ }
+}
 function suggestMsg(t) { $("sMsg").textContent = t || ""; }
 function suggestAvailable() {
   if (window.claude && typeof window.claude.use === "function") return "おすすめの学校さがしは、公開ページ（GitHub Pages）でGoogleログインすると使えます。";
@@ -1221,56 +1230,54 @@ async function searchSchools() {
   $("sDetail").textContent = "";
   const btn = $("sBtn");
   btn.disabled = true;
-  btn.textContent = "調べています…（30秒〜1分ほど）";
+  btn.textContent = "さがしています…（30秒〜1分ほど）";
   $("sResults").replaceChildren();
   const failures = [];
+  const quotaHit = (m) => /429|exceeded your current quota|quota|RESOURCE_EXHAUSTED|limit: 0/i.test(m);
   try {
     const aiMod = await import(`${FIREBASE_SDK}/firebase-ai.js`);
     if (!fb.ai) fb.ai = aiMod.getAI(fb.app, { backend: new aiMod.GoogleAIBackend() });
-    const prompt = H.buildSchoolPrompt({ stage: stage(), region, hensachi: hv, memo });
-    const tryModel = async (a) => {
+    const tryModel = async (a, search) => {
       const model = aiMod.getGenerativeModel(fb.ai, {
         model: a.model,
-        tools: [{ googleSearch: {} }], // Google検索で調べてから答える
+        ...(search ? { tools: [{ googleSearch: {} }] } : {}), // Google検索で調べてから答える
         ...(a.thinkingLow && aiMod.ThinkingLevel ? { generationConfig: { thinkingConfig: { thinkingLevel: aiMod.ThinkingLevel.LOW } } } : {}),
       });
+      const prompt = H.buildSchoolPrompt({ stage: stage(), region, hensachi: hv, memo, search });
       const res = await model.generateContent(prompt, { timeout: 90000 });
       const schools = H.parseSchoolSuggestions(res.response.text(), hv);
       if (!schools.length) throw new Error("条件に合う学校が見つかりませんでした");
       const c = res.response.candidates && res.response.candidates[0];
-      return { schools, meta: (c && c.groundingMetadata) || null };
+      return { schools, searched: search, meta: (search && c && c.groundingMetadata) || null };
     };
-    const busy = () => /429|quota|RESOURCE_EXHAUSTED|overloaded|503/i.test(failures.join(" "));
-    // 「回数の上限を超えた」は待っても直らない（無料の回数を無駄に使うだけ）ので、試し直さない
-    const overQuota = () => /exceeded your current quota|limit: 0/i.test(failures.join(" "));
+    // 検索付き（使えるとき）→ 検索なし、の順に試す
+    const plan = [
+      ...(searchBlocked() ? [] : SUGGEST_MODELS.map((a) => ({ ...a, search: true }))),
+      ...SUGGEST_MODELS.map((a) => ({ ...a, search: false })),
+    ];
     let found = null;
-    // 1つめのモデル → 予備のモデル → どちらも混んでいたら20秒待って、もう1回だけ
-    const plan = [...SUGGEST_MODELS, { ...SUGGEST_MODELS[0], wait: 20 }];
+    let searchRefused = false;
     for (const a of plan) {
-      if (a.wait) {
-        if (!busy() || overQuota()) break;
-        btn.textContent = `混んでいるので、${a.wait}秒待ってもう一度調べます…`;
-        await new Promise((r) => setTimeout(r, a.wait * 1000));
-        btn.textContent = "もう一度調べています…";
-      }
+      if (a.search && searchRefused) continue; // 検索付きが断られたら、残りの検索付きはとばす
+      if (!a.search && plan[0].search) btn.textContent = "検索なしで、もう一度さがしています…";
       try {
-        found = await tryModel(a);
+        found = await tryModel(a, a.search);
         break;
       } catch (e) {
         console.error(e);
         const m = String((e && e.message) || e);
         if (/App Check/i.test(m)) { failures.splice(0, failures.length, "アプリの確認（App Check）に失敗しました。ページを再読み込みしてください。"); break; }
-        failures.push(`${a.model}: ${/abort|timeout|timed out/i.test(m) ? "時間切れ" : m}`);
+        failures.push(`${a.model}${a.search ? "（検索あり）" : ""}: ${/abort|timeout|timed out/i.test(m) ? "時間切れ" : m}`);
+        if (a.search && quotaHit(m)) searchRefused = true;
       }
     }
+    if (found && !found.searched && searchRefused) blockSearchForADay(); // 検索だけが断られた
     if (!found) {
-      const d = failures.join(" / ");
-      throw new Error(/search|grounding/i.test(d) && busy()
-        ? "Google検索を使う回数の上限です（無料の範囲では使えないか、今日の分を使い切りました）。"
-        : overQuota() ? "AIを無料で使える回数の上限に達しています。無料の回数は、毎日夕方5時ごろ（日本時間）にもとに戻ります。"
-        : busy() ? "AIが混み合っているか、無料で使える回数の上限です。少し時間をおいて、もう一度試してください。"
+      const d = failures.filter((f) => !/（検索あり）/.test(f)).join(" / ") || failures.join(" / ");
+      throw new Error(quotaHit(d)
+        ? "AIを無料で使える回数の上限に達しています。無料の回数は、毎日夕方5時ごろ（日本時間）にもとに戻ります。"
         : /見つかりません/.test(d) ? "条件に合う学校が見つかりませんでした。地域を広げるか、希望を減らしてみてね。"
-        : "うまく調べられませんでした。少し時間をおいて、もう一度試してください。");
+        : "うまくさがせませんでした。少し時間をおいて、もう一度試してください。");
     }
     renderSuggestions(found, hv);
   } catch (e) {
@@ -1284,11 +1291,13 @@ async function searchSchools() {
 }
 $("sBtn").addEventListener("click", searchSchools);
 
-function renderSuggestions({ schools, meta }, hv) {
+function renderSuggestions({ schools, meta, searched }, hv) {
   const box = $("sResults");
-  box.replaceChildren(h("div", { class: "warn" }, h("div", {},
-    h("b", { text: "AIがインターネットで調べた目安です。まちがっていることもあります。" }),
-    "偏差値はサイトや模試によってちがいます。受験を決める前に、必ず学校の公式サイトや、塾・学校の資料で確かめてね。")));
+  box.replaceChildren(h("div", { class: "warn" }, h("div", {}, searched
+    ? [h("b", { text: "AIがインターネットで調べた目安です。まちがっていることもあります。" }),
+      "偏差値はサイトや模試によってちがいます。受験を決める前に、必ず学校の公式サイトや、塾・学校の資料で確かめてね。"]
+    : [h("b", { text: "検索なしで、AIが知っている範囲で出した目安です。偏差値が古かったり、まちがっていたりすることがよくあります。" }),
+      "それぞれの「🔎 調べる」で、本当の偏差値を必ず確かめてね。"])));
   for (const [key, band] of Object.entries(H.BANDS)) {
     const list = schools.filter((x) => x.band === key).sort((a, b) => b.hensachi - a.hensachi);
     if (!list.length) continue;
@@ -1298,7 +1307,8 @@ function renderSuggestions({ schools, meta }, hv) {
       const addBtn = h("button", { type: "button", class: "link-btn", text: added ? "追加ずみ" : "＋ 志望校に追加" });
       addBtn.disabled = added;
       addBtn.addEventListener("click", () => {
-        const goal = { id: String(Date.now()), name: x.name, h: x.hensachi, memo: `AIで調べた目安（${x.source || "出どころ不明"}）・要確認` };
+        const goal = { id: String(Date.now()), name: x.name, h: x.hensachi,
+          memo: searched ? `AIで調べた目安（${x.source || "出どころ不明"}）・要確認` : "AIの知識だけの目安（検索なし）・要確認" };
         state.goals.push(goal);
         putItem("goals", goal);
         addBtn.textContent = "追加しました";
@@ -1308,8 +1318,12 @@ function renderSuggestions({ schools, meta }, hv) {
       box.append(h("div", { class: "sugg" },
         h("div", { class: "goal-top" }, h("span", { class: "goal-name", text: x.name }), h("span", { class: "sub", text: `偏差値 ${f1(x.hensachi)}` })),
         h("div", { class: "tiny", text: [x.type, x.area, x.note].filter(Boolean).join(" ・ ") }),
-        h("div", { style: "display:flex;justify-content:space-between;align-items:center;gap:.5rem" },
-          h("span", { class: "tiny", text: x.source ? `出どころ：${x.source}` : "" }), addBtn)));
+        h("div", { style: "display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap" },
+          h("span", { class: "tiny", text: x.source ? `${searched ? "出どころ" : "AIの記憶では"}：${x.source}` : "" }),
+          h("span", {},
+            h("a", { class: "link-btn", href: `https://www.google.com/search?q=${encodeURIComponent(`${x.name} ${stage() === "kou" ? "偏差値 ボーダー" : "偏差値"}`)}`,
+              target: "_blank", rel: "noopener noreferrer", text: "🔎 調べる", style: "text-decoration:none" }),
+            addBtn))));
     }
   }
   // 調べたページ（https のものだけリンクにする）
