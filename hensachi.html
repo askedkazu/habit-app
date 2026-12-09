@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>偏差値ノート</title>
+  <meta name="claude:search" content="中学生向けの偏差値計算アプリ。定期テストの点数・平均点・人数と学校の偏差値から、校内偏差値と全国偏差値の目安を出す。模試の偏差値も記録でき、折れ線グラフで移り変わりを見て、志望校の合格ラインとの差や、あと何点必要かが分かる。成績管理、偏差値計算機、受験の志望校判定。" />
   <meta name="apple-mobile-web-app-title" content="偏差値ノート" />
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
   <meta name="theme-color" content="#ffffff" />
@@ -145,6 +146,9 @@
     nav.tabs button { background: none; color: var(--text-sub); font-size: .7rem; font-weight: 700; display: grid; justify-items: center; gap: .05rem; padding: .25rem; }
     nav.tabs button .ic { font-size: 1.25rem; line-height: 1.2; }
     nav.tabs button.on { color: var(--primary); }
+    .msg { font-size: .8rem; color: var(--critical); margin: .5rem 0 0; min-height: 0; }
+    .msg:empty { display: none; }
+    .link-btn.armed { background: var(--critical); color: #fff; border-radius: .5rem; }
     .empty { text-align: center; color: var(--text-sub); font-size: .85rem; padding: 1.5rem .5rem; }
   </style>
 </head>
@@ -152,7 +156,7 @@
 <div class="wrap">
   <header>
     <h1 id="title">テストの記録</h1>
-    <a href="./">ちょいステップへ</a>
+    <a id="homeLink" href="./">ちょいステップへ</a>
   </header>
 
   <main>
@@ -204,6 +208,7 @@
           <option value="国語"></option><option value="数学"></option><option value="英語"></option>
           <option value="理科"></option><option value="社会"></option>
         </datalist>
+        <p id="formMsg" class="msg" role="alert"></p>
         <div class="row-btns">
           <button id="cancelForm" class="btn plain" type="button">やめる</button>
           <button id="saveForm" class="btn" type="button">保存する</button>
@@ -257,12 +262,13 @@
             <input id="gMemo" type="text" placeholder="塾の資料" />
           </label>
         </div>
+        <p id="goalMsg" class="msg" role="alert"></p>
         <button id="addGoal" class="btn" type="button">追加する</button>
       </div>
       <div id="goals"></div>
     </section>
 
-    <p class="tiny" style="text-align:center;margin-top:1rem">データはこの端末（ブラウザ）の中だけに保存されます。</p>
+    <p id="storeNote" class="tiny" style="text-align:center;margin-top:1rem">データはこの端末（ブラウザ）の中だけに保存されます。</p>
   </main>
 
   <nav class="tabs">
@@ -290,7 +296,106 @@ function load() {
   return { profile: { schoolH: 50, schoolType: "none", count: null }, records: [], goals: [] };
 }
 const state = load();
-function save() { localStorage.setItem(KEY, JSON.stringify(state)); }
+function saveLocal() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* 保存できない環境 */ } }
+
+/* アーティファクト（claude.ai）で開いたときは、記録をアカウントに保存する（本人だけが読める場所）。
+   ふつうのブラウザで開いたときは、これまでどおり端末の localStorage だけ。 */
+let cloud = null; // { db, uid }
+const unsynced = { records: new Map(), goals: new Map() }; // つながる前に入れたもの
+const STORE_TEXT = {
+  local: "データはこの端末（ブラウザ）の中だけに保存されます。",
+  loading: "アカウントの記録を読み込んでいます…",
+  cloud: "あなたのアカウントに保存しています（あなただけが見られます。ほかの端末で開いても同じ記録が出ます）。",
+  slow: "アカウントの読み込みに時間がかかっています。入れた記録は、つながりしだい保存します。",
+  error: "アカウントへの保存に失敗しました。通信を確かめて、もう一度入れてください。",
+};
+function setStore(kind) { $("storeNote").textContent = STORE_TEXT[kind]; }
+const listCol = (kind) => cloud.db.collection(`data/users/${cloud.uid}/lists/${kind}`);
+function cloudWrite(fn) {
+  if (!cloud) return;
+  Promise.resolve().then(fn).catch(() => setStore("error"));
+}
+function putItem(kind, item) {
+  saveLocal();
+  if (cloud) cloudWrite(() => listCol(kind).doc(item.id).set(item));
+  else unsynced[kind].set(item.id, item);
+}
+function dropItem(kind, id) {
+  saveLocal();
+  unsynced[kind].delete(id);
+  cloudWrite(() => listCol(kind).doc(id).delete());
+}
+let profileTimer = null;
+function putProfile() {
+  saveLocal();
+  clearTimeout(profileTimer);
+  profileTimer = setTimeout(() => cloudWrite(() => cloud.db.collection(`data/users/${cloud.uid}`).doc("profile").set({ ...state.profile })), 600);
+}
+
+async function connectCloud() {
+  if (!window.claude || typeof window.claude.use !== "function") return;
+  $("homeLink").hidden = true; // アーティファクトの中では、ちょいステップへのリンクは使えない
+  setStore("loading");
+  let db = null, user = null, uid = null;
+  try {
+    [db, user] = await Promise.all([window.claude.use("db"), window.claude.use("user")]);
+    if (db && user) uid = await user.id();
+  } catch (e) { /* 使えない */ }
+  if (!db || !uid) { setStore("local"); return; }
+  cloud = { db, uid };
+  const timer = setTimeout(() => setStore("slow"), 10000);
+  const got = new Set();
+  const arrived = (k) => {
+    got.add(k);
+    if (got.size === 3) { clearTimeout(timer); setStore("cloud"); }
+  };
+  for (const kind of ["records", "goals"]) {
+    listCol(kind).onSnapshot((snap) => {
+      // キャッシュだけで空のときは「まだ分からない」ので、画面の記録を消さない
+      if (snap.metadata && snap.metadata.fromCache && !snap.docs.length) return;
+      const items = snap.docs.map((d) => d.data()).filter((x) => x && x.id);
+      // つながる前に入れたものを、アカウントにも保存する
+      for (const [id, item] of unsynced[kind]) {
+        if (!items.some((x) => x.id === id)) items.push(item);
+        cloudWrite(() => listCol(kind).doc(id).set(item));
+      }
+      unsynced[kind].clear();
+      state[kind] = kind === "records" ? items.filter((r) => Array.isArray(r.rows)) : items.filter((g) => typeof g.h === "number");
+      saveLocal();
+      renderAll();
+      arrived(kind);
+    }, () => setStore("error"));
+  }
+  db.collection(`data/users/${uid}`).doc("profile").onSnapshot((snap) => {
+    if (snap.exists) {
+      state.profile = { ...snap.data() };
+      fillProfile();
+      saveLocal();
+      renderAll();
+    }
+    arrived("profile");
+  }, () => setStore("error"));
+}
+
+function renderAll() {
+  renderRecords();
+  refreshPreviews();
+  if ($("tab-graph").classList.contains("active")) renderGraph();
+  if ($("tab-goals").classList.contains("active")) renderGoals();
+}
+
+/* 「消す」は2回押し（確認ダイアログが使えない場所でも動くように） */
+function deleteButton(onDelete) {
+  let armedTimer = null;
+  const b = h("button", { type: "button", class: "link-btn danger", text: "消す" });
+  b.addEventListener("click", () => {
+    if (b.classList.contains("armed")) { clearTimeout(armedTimer); onDelete(); return; }
+    b.classList.add("armed");
+    b.textContent = "もう一度押すと消えます";
+    armedTimer = setTimeout(() => { b.classList.remove("armed"); b.textContent = "消す"; }, 4000);
+  });
+  return b;
+}
 
 /* ---------- DOM を作る小道具（文字は textContent で入れる） ---------- */
 function h(tag, attrs, ...kids) {
@@ -332,15 +437,19 @@ function showTab(name) {
 }
 
 /* ---------- わたしの学校 ---------- */
-$("pSchoolH").value = state.profile.schoolH ?? 50;
-$("pSchoolType").value = state.profile.schoolType || "none";
-$("pCount").value = state.profile.count ?? "";
+function fillProfile() {
+  // 入力中の欄は書きかえない
+  if (document.activeElement !== $("pSchoolH")) $("pSchoolH").value = state.profile.schoolH ?? 50;
+  if (document.activeElement !== $("pSchoolType")) $("pSchoolType").value = state.profile.schoolType || "none";
+  if (document.activeElement !== $("pCount")) $("pCount").value = state.profile.count ?? "";
+}
+fillProfile();
 for (const id of ["pSchoolH", "pSchoolType", "pCount"]) {
   $(id).addEventListener("input", () => {
     state.profile.schoolH = num($("pSchoolH").value) ?? 50;
     state.profile.schoolType = $("pSchoolType").value;
     state.profile.count = num($("pCount").value);
-    save();
+    putProfile();
     renderRecords();
     refreshPreviews();
   });
@@ -439,6 +548,7 @@ $("fCount").addEventListener("input", refreshPreviews);
 
 function openForm(rec) {
   editingId = rec ? rec.id : null;
+  $("formMsg").textContent = "";
   $("formTitle").textContent = rec ? "テストの結果を直す" : "テストの結果を入れる";
   setKind(rec ? rec.kind : "school");
   $("fName").value = rec ? rec.name : "";
@@ -462,9 +572,10 @@ $("addRow").addEventListener("click", () => addRow({}));
 
 $("saveForm").addEventListener("click", () => {
   const rows = readRows().filter((r) => (formKind === "moshi" ? r.hensachi !== null : r.score !== null || r.avg !== null));
-  if (!rows.length) { alert(formKind === "moshi" ? "偏差値を1つ以上入れてください" : "点数と平均点を1つ以上入れてください"); return; }
+  const msg = (t) => { $("formMsg").textContent = t; };
+  if (!rows.length) { msg(formKind === "moshi" ? "偏差値を1つ以上入れてください" : "点数と平均点を1つ以上入れてください"); return; }
   if (formKind === "school" && rows.some((r) => r.score === null || r.avg === null)) {
-    alert("自分の点と平均点は、両方入れてください"); return;
+    msg("自分の点と平均点は、両方入れてください"); return;
   }
   rows.forEach((r, i) => { if (!r.name) r.name = rows.length === 1 ? "合計" : `教科${i + 1}`; });
   const rec = {
@@ -478,7 +589,7 @@ $("saveForm").addEventListener("click", () => {
   };
   const i = state.records.findIndex((r) => r.id === rec.id);
   if (i >= 0) state.records[i] = rec; else state.records.push(rec);
-  save();
+  putItem("records", rec);
   closeForm();
   renderRecords();
 });
@@ -540,11 +651,11 @@ function renderRecords() {
     }
     card.append(h("div", { style: "display:flex;justify-content:flex-end;gap:.25rem;margin-top:.35rem" },
       h("button", { type: "button", class: "link-btn", text: "直す", onclick: () => openForm(rec) }),
-      h("button", { type: "button", class: "link-btn danger", text: "消す", onclick: () => {
-        if (!confirm(`「${rec.name}」を消しますか？`)) return;
+      deleteButton(() => {
         state.records = state.records.filter((r) => r.id !== rec.id);
-        save(); renderRecords();
-      } })));
+        dropItem("records", rec.id);
+        renderRecords();
+      })));
     list.append(card);
   }
 }
@@ -696,9 +807,11 @@ function renderGraph() {
 $("addGoal").addEventListener("click", () => {
   const name = $("gName").value.trim();
   const gh = num($("gH").value);
-  if (!name || gh === null) { alert("学校の名前と偏差値を入れてください"); return; }
-  state.goals.push({ id: String(Date.now()), name, h: gh, memo: $("gMemo").value.trim() });
-  save();
+  if (!name || gh === null) { $("goalMsg").textContent = "学校の名前と偏差値を入れてください"; return; }
+  $("goalMsg").textContent = "";
+  const goal = { id: String(Date.now()), name, h: gh, memo: $("gMemo").value.trim() };
+  state.goals.push(goal);
+  putItem("goals", goal);
   $("gName").value = ""; $("gH").value = ""; $("gMemo").value = "";
   renderGoals();
 });
@@ -744,11 +857,11 @@ function renderGoals() {
       }
     }
     if (g.memo) item.append(h("div", { class: "tiny", text: "メモ：" + g.memo }));
-    item.append(h("div", { style: "text-align:right" }, h("button", { type: "button", class: "link-btn danger", text: "消す", onclick: () => {
-      if (!confirm(`「${g.name}」を消しますか？`)) return;
+    item.append(h("div", { style: "text-align:right" }, deleteButton(() => {
       state.goals = state.goals.filter((x) => x.id !== g.id);
-      save(); renderGoals();
-    } })));
+      dropItem("goals", g.id);
+      renderGoals();
+    })));
     card.append(item);
   }
   if (now && now.sum.estimated) {
@@ -758,6 +871,7 @@ function renderGoals() {
 }
 
 renderRecords();
+connectCloud();
 </script>
 </body>
 </html>
