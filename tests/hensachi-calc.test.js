@@ -97,3 +97,24 @@ test("1回分のまとめ：合計がなければ教科の平均、模試は本�
   assert.equal(m.national, 61);
   assert.equal(m.estimated, false);
 });
+
+test("模試と定期テストから学校の偏差値を逆算", () => {
+  const school = (date, score, extra) => ({ kind: "school", date, rows: [{ name: "5教科合計", score, avg: 300, sd: 50, max: 500 }], ...extra });
+  const moshi = (date, h, extra) => ({ kind: "moshi", date, rows: [{ name: "5教科", hensachi: h }], ...extra });
+  // 校内偏差値60（350点）・模試58、入試なし（比1.0）→ 学校の偏差値 48
+  let r = H.estimateSchoolH([school("2026-07-01", 350), moshi("2026-07-20", 58)], { schoolType: "none" });
+  near(r.value, 48);
+  assert.equal(r.pairs.length, 1);
+  // 入試あり（比0.7）→ 58 − 10×0.7 = 51
+  near(H.estimateSchoolH([school("2026-07-01", 350), moshi("2026-07-20", 58)], { schoolType: "exam" }).value, 51);
+  // 2組なら平均。それぞれ近いほうの定期テストと組む
+  r = H.estimateSchoolH([
+    school("2026-05-20", 350), moshi("2026-06-01", 58), // 60 → 48
+    school("2026-10-15", 300), moshi("2026-10-25", 52), // 50 → 52
+  ], { schoolType: "none" });
+  near(r.value, 50);
+  // 日にちが離れすぎ・仮の記録は使わない
+  assert.equal(H.estimateSchoolH([school("2026-01-01", 350), moshi("2026-08-01", 58)], {}), null);
+  assert.equal(H.estimateSchoolH([school("2026-07-01", 350, { provisional: true }), moshi("2026-07-20", 58)], {}), null);
+  assert.equal(H.estimateSchoolH([school("2026-07-01", 350)], {}), null);
+});

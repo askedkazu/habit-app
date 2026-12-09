@@ -165,7 +165,36 @@
     };
   }
 
-  const api = { normCdf, normInv, defaultSd, rangeFactor, schoolHensachi, toNational, neededFor, judge, summarize, findTotalRow, SCHOOL_TYPES };
+  /**
+   * 模試と定期テストの結果から、学校の偏差値を逆算する。
+   * 模試の偏差値 ≒ 学校の偏差値 +（校内偏差値 − 50）× ちらばりの比 なので、
+   *   学校の偏差値 ≒ 模試の偏差値 −（校内偏差値 − 50）× ちらばりの比
+   * 模試ごとに、日にちがいちばん近い定期テスト（maxDays 日以内）と組にして計算し、平均する。
+   * 「仮」の記録（だいたいの値）は使わない。組がなければ null。
+   */
+  function estimateSchoolH(records, profile, maxDays) {
+    const p = profile || {};
+    const ratio = (SCHOOL_TYPES[p.schoolType] || SCHOOL_TYPES.none).ratio;
+    const lim = maxDays || 120;
+    const day = (d) => Date.parse(d + "T00:00:00Z") / 86400000;
+    const real = (records || []).filter((r) => r && !r.provisional && r.date);
+    const schools = real.filter((r) => r.kind !== "moshi").map((r) => ({ r, s: summarize(r, p) })).filter((x) => x.s);
+    const pairs = [];
+    for (const m of real.filter((r) => r.kind === "moshi")) {
+      const ms = summarize(m, p);
+      if (!ms) continue;
+      let best = null;
+      for (const x of schools) {
+        const gap = Math.abs(day(x.r.date) - day(m.date));
+        if (gap <= lim && (!best || gap < best.gap)) best = { x, gap };
+      }
+      if (best) pairs.push({ moshi: m, school: best.x.r, value: ms.national - (best.x.s.school - 50) * ratio, days: best.gap });
+    }
+    if (!pairs.length) return null;
+    return { value: pairs.reduce((a, b) => a + b.value, 0) / pairs.length, pairs };
+  }
+
+  const api = { estimateSchoolH, normCdf, normInv, defaultSd, rangeFactor, schoolHensachi, toNational, neededFor, judge, summarize, findTotalRow, SCHOOL_TYPES };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Hensachi = api;
 })(typeof window !== "undefined" ? window : globalThis);

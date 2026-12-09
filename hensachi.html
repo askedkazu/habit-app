@@ -100,6 +100,10 @@
     .preview b { font-size: 1rem; }
 
     .badge { display: inline-block; font-size: .7rem; padding: .05rem .45rem; border-radius: 99px; background: #eef1f4; color: #475569; vertical-align: middle; }
+    .badge.prov { background: #fff3d6; color: #7a4b00; font-weight: 700; }
+    .check { display: flex; gap: .5rem; align-items: flex-start; font-size: .85rem; margin: .1rem 0 .6rem; cursor: pointer; }
+    .check input { width: 1.15rem; height: 1.15rem; margin: .2rem 0 0; flex: none; accent-color: var(--primary); }
+    input:disabled { color: var(--text); background: #eef6fd; -webkit-text-fill-color: var(--text); opacity: 1; }
     .badge.moshi { background: var(--primary-soft); color: var(--primary-dark); }
 
     table { width: 100%; border-collapse: collapse; font-size: .82rem; }
@@ -195,6 +199,8 @@
             <input id="pCount" type="number" inputmode="numeric" placeholder="例：160" />
           </label>
         </div>
+        <label class="check"><input type="checkbox" id="pAuto" /><span>学校の偏差値を、模試の結果から自動で計算する</span></label>
+        <p id="pAutoInfo" class="tiny" style="margin:-.3rem 0 .6rem"></p>
         <label class="field"><span>学校のタイプ</span>
           <select id="pSchoolType">
             <option value="none">入試なし（地元の公立中など）</option>
@@ -221,6 +227,7 @@
             <input id="fDate" type="date" />
           </label>
         </div>
+        <label class="check"><input type="checkbox" id="fProv" /><span>だいたいの値で入れておく（自己採点・平均点の予想など）。結果が返ってきたら直せます</span></label>
         <label class="field school-only"><span>人数（平均点を出した人数）</span>
           <input id="fCount" type="number" inputmode="numeric" placeholder="学年の人数" />
         </label>
@@ -661,6 +668,32 @@ document.querySelectorAll("#stageSeg button").forEach((b) => b.addEventListener(
   renderAll();
 }));
 
+/* ---------- 学校の偏差値（自動なら、模試と定期テストから逆算した値） ---------- */
+function autoSchoolH() { return H.estimateSchoolH(state.records, state.profile); }
+function calcProfile() {
+  const est = state.profile.schoolHAuto ? autoSchoolH() : null;
+  return { ...state.profile, schoolH: est ? est.value : state.profile.schoolH };
+}
+function renderAutoInfo() {
+  const est = autoSchoolH();
+  const on = !!state.profile.schoolHAuto;
+  const inp = $("pSchoolH");
+  $("pAuto").checked = on;
+  inp.disabled = on && !!est;
+  if (on && est) inp.value = f1(est.value);
+  else if (document.activeElement !== inp) inp.value = state.profile.schoolH ?? 50;
+  $("pAutoInfo").textContent = est
+    ? (on ? "自動で計算中：" : "模試の結果から計算すると、") +
+      `だいたい ${f1(est.value)}（模試と定期テスト ${est.pairs.length}組から）` +
+      (on ? "。模試の結果がふえるほど正確になります。" : "。チェックを入れると、この値を使います。")
+    : on ? "模試の結果と、その前後4か月以内の定期テスト（仮ではないもの）を入れると、自動で計算できます。それまでは入力した値を使います。" : "";
+}
+$("pAuto").addEventListener("change", () => {
+  state.profile.schoolHAuto = $("pAuto").checked;
+  putProfile();
+  renderAll();
+});
+
 /* ---------- わたしの学校 ---------- */
 function fillProfile() {
   applyStage();
@@ -668,11 +701,12 @@ function fillProfile() {
   if (document.activeElement !== $("pSchoolH")) $("pSchoolH").value = state.profile.schoolH ?? 50;
   if (document.activeElement !== $("pSchoolType")) $("pSchoolType").value = state.profile.schoolType || "none";
   if (document.activeElement !== $("pCount")) $("pCount").value = state.profile.count ?? "";
+  renderAutoInfo();
 }
 fillProfile();
 for (const id of ["pSchoolH", "pSchoolType", "pCount"]) {
   $(id).addEventListener("input", () => {
-    state.profile.schoolH = num($("pSchoolH").value) ?? 50;
+    if (!$("pSchoolH").disabled) state.profile.schoolH = num($("pSchoolH").value) ?? 50; // 自動のときは手入力の値を残す
     state.profile.schoolType = $("pSchoolType").value;
     state.profile.count = num($("pCount").value);
     putProfile();
@@ -763,7 +797,7 @@ function refreshPreviews() {
     const row = readRows()[i];
     const res = H.schoolHensachi(row, count);
     if (!res) { out.textContent = "自分の点と平均点を入れると、校内偏差値が出ます"; return; }
-    const nat = H.toNational(res.t, state.profile.schoolH, state.profile.schoolType);
+    const nat = H.toNational(res.t, calcProfile().schoolH, state.profile.schoolType);
     out.replaceChildren(
       "校内偏差値 ", h("b", { text: f1(res.t) }),
       `　${STAGE[stage()].natShort}（推定）${f1(nat.value)}`,
@@ -772,10 +806,11 @@ function refreshPreviews() {
 }
 $("fCount").addEventListener("input", refreshPreviews);
 
-function openForm(rec) {
+function openForm(rec, finalize) {
   editingId = rec ? rec.id : null;
   $("formMsg").textContent = "";
-  $("formTitle").textContent = rec ? "テストの結果を直す" : "テストの結果を入れる";
+  $("formTitle").textContent = finalize ? "📬 返ってきた結果に直す" : rec ? "テストの結果を直す" : "テストの結果を入れる";
+  $("fProv").checked = !!(rec && rec.provisional && !finalize);
   setKind(rec ? rec.kind : "school");
   $("fName").value = rec ? rec.name : "";
   $("fDate").value = rec ? rec.date : today();
@@ -812,6 +847,7 @@ $("saveForm").addEventListener("click", () => {
     date: $("fDate").value || today(),
     count: formKind === "school" ? num($("fCount").value) : null,
     rows,
+    provisional: $("fProv").checked,
   };
   const i = state.records.findIndex((r) => r.id === rec.id);
   if (i >= 0) state.records[i] = rec; else state.records.push(rec);
@@ -830,6 +866,8 @@ function fmtDate(d) {
 }
 
 function renderRecords() {
+  renderAutoInfo();
+  const cp = calcProfile();
   const list = $("records");
   list.replaceChildren();
   const recs = sorted().reverse();
@@ -840,10 +878,11 @@ function renderRecords() {
     return;
   }
   for (const rec of recs) {
-    const sum = H.summarize(rec, state.profile);
+    const sum = H.summarize(rec, cp);
     const card = h("div", { class: "card" });
     card.append(h("div", { style: "display:flex;justify-content:space-between;align-items:baseline;gap:.5rem" },
-      h("h2", { style: "margin:0" }, rec.name + " ", h("span", { class: "badge" + (rec.kind === "moshi" ? " moshi" : ""), text: rec.kind === "moshi" ? "模試" : "定期テスト" })),
+      h("h2", { style: "margin:0" }, rec.name + " ", h("span", { class: "badge" + (rec.kind === "moshi" ? " moshi" : ""), text: rec.kind === "moshi" ? "模試" : "定期テスト" }),
+        rec.provisional ? " " : null, rec.provisional ? h("span", { class: "badge prov", text: "仮" }) : null),
       h("span", { class: "tiny", text: fmtDate(rec.date) })));
 
     if (rec.kind === "moshi") {
@@ -877,6 +916,9 @@ function renderRecords() {
           h("div", { class: "big", text: f1(sum.national) }),
           sum.estimated ? h("div", { class: "tiny", text: `だいたい ${f1(sum.low)}〜${f1(sum.high)}` }) : null)));
     }
+    if (rec.provisional) {
+      card.append(h("button", { type: "button", class: "btn ghost", style: "margin-top:.6rem", text: "📬 結果が返ってきた！本当の値に直す", onclick: () => openForm(rec, true) }));
+    }
     card.append(h("div", { style: "display:flex;justify-content:flex-end;gap:.25rem;margin-top:.35rem" },
       h("button", { type: "button", class: "link-btn", text: "直す", onclick: () => openForm(rec) }),
       deleteButton(() => {
@@ -890,7 +932,8 @@ function renderRecords() {
 
 /* ---------- グラフ ---------- */
 function points() {
-  return sorted().map((rec) => ({ rec, sum: H.summarize(rec, state.profile) })).filter((p) => p.sum);
+  const cp = calcProfile();
+  return sorted().map((rec) => ({ rec, sum: H.summarize(rec, cp) })).filter((p) => p.sum);
 }
 
 function renderGraph() {
@@ -997,7 +1040,7 @@ function renderGraph() {
     const p = pts[i];
     cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
     tip.replaceChildren(
-      h("div", { style: "font-weight:700", text: p.rec.name }),
+      h("div", { style: "font-weight:700", text: p.rec.name + (p.rec.provisional ? "（仮）" : "") }),
       h("div", { class: "tiny", text: fmtDate(p.rec.date) }),
       h("div", {}, p.sum.estimated ? `${STAGE[stage()].natShort}（推定）` : "偏差値", " ", h("b", { text: f1(p.sum.national) })),
       ...(p.sum.estimated ? [h("div", { class: "tiny", text: `だいたい ${f1(p.sum.low)}〜${f1(p.sum.high)} ・ 校内 ${f1(p.sum.school)}` })] : []));
@@ -1031,7 +1074,7 @@ function renderGraph() {
     h("tr", {}, h("th", { text: "日にち" }), h("th", { text: "テスト" }), h("th", { class: "num", text: "校内" }), h("th", { class: "num", text: STAGE[stage()].natShort })),
     pts.slice().reverse().map((p) => h("tr", {},
       h("td", { text: p.rec.date.slice(5).replace("-", "/") }),
-      h("td", { text: p.rec.name }),
+      h("td", { text: p.rec.name + (p.rec.provisional ? "（仮）" : "") }),
       h("td", { class: "num", text: p.sum.school === null ? "—" : f1(p.sum.school) }),
       h("td", { class: "num", text: f1(p.sum.national) + (p.sum.estimated ? "（推定）" : "") })))));
 }
@@ -1053,13 +1096,14 @@ function renderGoals() {
   const pts = points();
   const now = pts.length ? pts[pts.length - 1] : null;
   // 「あと何点」に使う、いちばん新しい定期テスト（合計の行があるか1教科だけのもの）
-  const lastSchool = [...pts].reverse().find((p) => p.sum.estimated && p.sum.pointRow && p.sum.pointRow.res.sd > 0);
+  const usable = (p) => p.sum.estimated && p.sum.pointRow && p.sum.pointRow.res.sd > 0;
+  const lastSchool = [...pts].reverse().find((p) => usable(p) && !p.rec.provisional) || [...pts].reverse().find(usable);
 
   const nc = $("nowCard");
   nc.replaceChildren(h("h2", { text: "📍 いまの偏差値" }));
   if (now) {
     nc.append(h("div", { class: "big" }, f1(now.sum.national), " ", h("small", { text: now.sum.estimated ? `（${STAGE[stage()].natShort}・推定）` : "" })),
-      h("div", { class: "sub", text: `${now.rec.name}（${fmtDate(now.rec.date)}）から` + (now.sum.estimated ? ` ・ だいたい ${f1(now.sum.low)}〜${f1(now.sum.high)}` : "") }));
+      h("div", { class: "sub", text: `${now.rec.name}${now.rec.provisional ? "（仮の値）" : ""}（${fmtDate(now.rec.date)}）から` + (now.sum.estimated ? ` ・ だいたい ${f1(now.sum.low)}〜${f1(now.sum.high)}` : "") }));
     if (now.sum.estimated) {
       nc.append(h("div", { class: "warn" }, h("div", {}, stage() === "kou"
         ? [h("b", { text: "定期テストからの推定なので、±3〜5くらいずれることがあります。" }),
@@ -1087,7 +1131,7 @@ function renderGoals() {
         h("span", { class: "sub", text: diff >= 0 ? `（${f1(diff)} 上）` : `（あと ${f1(-diff)}）` })));
       if (lastSchool && diff < 0) {
         const r = lastSchool.sum.pointRow;
-        const need = H.neededFor(g.h, state.profile.schoolH, state.profile.schoolType, r.row.avg, r.res.sd, r.row.max);
+        const need = H.neededFor(g.h, calcProfile().schoolH, state.profile.schoolType, r.row.avg, r.res.sd, r.row.max);
         if (need.score !== null) {
           const text = need.overMax
             ? `「${lastSchool.rec.name}」の${r.row.name}では、満点でも届かない計算です。学校の偏差値の数字を確かめるか、模試で本当の偏差値を測ってみよう。`
