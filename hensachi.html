@@ -29,6 +29,7 @@
       --critical: #dc3c3d;
     }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; } /* .btn などの display より優先して隠す */
     body {
       margin: 0;
       font-family: "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
@@ -171,11 +172,14 @@
     <!-- ===================== テスト ===================== -->
     <section id="tab-tests" class="tab active">
       <div id="account" class="card" hidden>
-        <h2>☁️ Googleアカウントで同期</h2>
+        <h2 id="accountTitle">☁️ Googleアカウントで同期</h2>
         <p id="accountText" class="sub" style="margin:0 0 .6rem"></p>
         <button id="loginBtn" class="btn" type="button">Googleでログイン</button>
+        <button id="guestBtn" class="btn plain" type="button" style="margin-top:.5rem" hidden>ゲストではじめる（ログインしない）</button>
+        <div id="guestWarn" class="warn" hidden><div><b>ゲストの記録は、この端末のこのブラウザだけに保存されます。</b>
+          ブラウザのデータを消したり、端末を変えたりすると見られなくなります。あとでGoogleでログインすれば、記録はそのまま引き継げます。</div></div>
         <div style="text-align:right"><button id="logoutBtn" class="link-btn" type="button" hidden>ログアウト</button></div>
-        <p class="tiny" style="margin:.4rem 0 0">ちょいステップと同じアカウントです。メールアドレスで作ったアカウントは、ちょいステップでログインするとこちらでも使えます。</p>
+        <p id="accountNote" class="tiny" style="margin:.4rem 0 0">ちょいステップと同じアカウントです。メールアドレスで作ったアカウントは、ちょいステップでログインするとこちらでも使えます。</p>
       </div>
       <div class="card">
         <h2>🏫 わたしの学校</h2>
@@ -334,6 +338,7 @@ function setStore(kind) { $("storeNote").textContent = STORE_TEXT[kind]; }
 function cloudWrite(fn) { Promise.resolve().then(fn).catch((e) => { console.error(e); setStore("error"); }); }
 function putItem(kind, item) {
   saveLocal();
+  refreshAccount();
   if (backend) cloudWrite(() => backend.put(kind, item));
   else unsynced[kind].set(item.id, item);
 }
@@ -406,14 +411,41 @@ const FIREBASE_SDK = "https://www.gstatic.com/firebasejs/12.19.0";
 const SYNCED_KEY = KEY + "-synced-uid"; // この端末のデータを、どのアカウントと同期済みか
 let fb = null;
 
+/* ゲスト = ログインせずに、この端末だけで使う人。「ゲストではじめる」を押したか、ログインせずに記録を入れたらゲスト */
+const GUEST_KEY = KEY + "-guest";
+function isGuest() {
+  let flag = false;
+  try { flag = localStorage.getItem(GUEST_KEY) === "1"; } catch (e) { /* なし */ }
+  return flag || state.records.length > 0 || state.goals.length > 0;
+}
+function setGuestFlag(on) {
+  try { if (on) localStorage.setItem(GUEST_KEY, "1"); else localStorage.removeItem(GUEST_KEY); } catch (e) { /* なし */ }
+}
+
+let accountUser = null; // いまログインしている人（いなければ null）
+let accountNote = null; // 読み込み中・エラーなどの一時的な説明
 function setAccount(user, note) {
-  const box = $("account");
-  box.hidden = false;
+  accountUser = user;
+  accountNote = note || null;
+  $("account").hidden = false;
+  const guest = !user && isGuest();
+  $("accountTitle").textContent = user ? "☁️ Googleアカウントで同期" : guest ? "👤 ゲストで使っています" : "☁️ はじめかたを選んでね";
   $("accountText").textContent = note || (user
     ? `${user.displayName || user.email || "Googleアカウント"} でログイン中。自動で同期します。`
-    : "ログインすると、記録をGoogleアカウントに保存して、スマホとパソコンで同じ記録を見られます。");
+    : guest
+      ? "Googleでログインすると、スマホとパソコンで同じ記録を見られます。"
+      : "Googleでログインすると、記録をアカウントに保存して、スマホとパソコンで同じ記録を見られます。アカウントがなければ、ゲストでも使えます。");
+  $("accountText").hidden = guest && !note;
   $("loginBtn").hidden = !!user;
+  $("loginBtn").textContent = guest ? "Googleでログインして引き継ぐ" : "Googleでログイン";
+  $("guestBtn").hidden = !!user || guest || !!note;
+  $("guestWarn").hidden = !guest;
   $("logoutBtn").hidden = !user;
+  $("accountNote").hidden = guest;
+}
+// ログインせずに記録を入れたとき、表示を「ゲスト」に切りかえる
+function refreshAccount() {
+  if (!$("account").hidden && !accountUser && !accountNote) setAccount(null);
 }
 
 async function connectFirebase() {
@@ -442,6 +474,7 @@ async function connectFirebase() {
       backend = null;
       setAccount(user);
       if (!user) { setStore("local"); return; }
+      setGuestFlag(false); // ゲストの記録は watchGoogle でアカウントに引き継ぐ
       watchGoogle(user);
     });
   } catch (e) {
@@ -507,6 +540,8 @@ async function logoutGoogle() {
   state.records = []; state.goals = [];
   state.profile = { schoolH: 50, schoolType: "none", count: null };
   try { localStorage.removeItem(KEY); localStorage.removeItem(SYNCED_KEY); } catch (e) { /* なし */ }
+  setGuestFlag(false);
+  setAccount(null);
   fillProfile();
   renderAll();
 }
@@ -1020,6 +1055,7 @@ function renderGoals() {
 
 $("loginBtn").addEventListener("click", loginGoogle);
 $("logoutBtn").addEventListener("click", logoutGoogle);
+$("guestBtn").addEventListener("click", () => { setGuestFlag(true); setAccount(null); });
 renderRecords();
 connectCloud();
 </script>
